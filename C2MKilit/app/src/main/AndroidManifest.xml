@@ -21,6 +21,8 @@
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="http" />
         </intent>
+        <!-- C2 ekran kaydına uygulamanın sürümünü yazmak için -->
+        <package android:name="com.connected2.ozzy.c2m" />
     </queries>
 
     <application

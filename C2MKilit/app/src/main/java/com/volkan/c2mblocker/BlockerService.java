@@ -203,6 +203,24 @@ public class BlockerService extends AccessibilityService {
     private String lastScanPkg;
     private long lastScanAt;
 
+    // ---- tanılama (olay günlüğü, C2 ekran kaydedici)
+    /** C2'nin son TYPE_WINDOW_STATE_CHANGED sınıf adı (etkinlik / iletişim kutusu). */
+    private String lastC2Class;
+    /** Paket → son pencere sınıf adı; koruma kaydında hangi ekran olduğunu yazmak için. */
+    private final Map<String, String> lastClassOf = new HashMap<>();
+    /** Bu yenilemede C2'nin pencere bilgileri (kaydedici için; targetRoots ile aynı sıra). */
+    private final List<AccessibilityWindowInfo> targetInfos = new ArrayList<>();
+    private List<AccessibilityNodeInfo> lastTargetRoots = Collections.emptyList();
+    private final List<AccessibilityWindowInfo> lastTargetInfos = new ArrayList<>();
+    private long lastSlowLogAt;
+    private long guardMsThisRefresh;
+    /** Ana ekrandayken yapılan sıkı mod taramaları: 5 sn'lik pencerede sayı ve toplam süre. */
+    private long launcherStatSince;
+    private int launcherScans;
+    private long launcherScanMs;
+    private long lastCoverLogAt;
+    private long lastAutoDumpAt;
+
     private final Runnable refreshRunnable = () -> {
         refreshPending = false;
         refresh();
@@ -234,6 +252,11 @@ public class BlockerService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null) {
             rememberPackage(pkg.toString());
             noteForeground(pkg.toString());
+            noteWindowClass(pkg.toString(), event.getClassName());
+        }
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED && pkg != null && isLauncher(pkg.toString())) {
+            EventLog.INSTANCE.log(this, EventLog.TAP, pkg, event.getClassName(), "ana ekran dokunuşu",
+                    eventText(event), "");
         }
         if ((type == AccessibilityEvent.TYPE_VIEW_CLICKED || type == AccessibilityEvent.TYPE_VIEW_SELECTED)
                 && isTarget(this, pkg) && isBlockedTabEvent(event)) {
@@ -301,6 +324,7 @@ public class BlockerService extends AccessibilityService {
         handler.removeCallbacksAndMessages(null);
         removeOverlays();
         removeSiteBlock();
+        C2Recorder.INSTANCE.hideButton(wm);
         shownRects = null;
         hasPending = false;
     }
@@ -308,6 +332,18 @@ public class BlockerService extends AccessibilityService {
     // ---------------------------------------------------------------- ana döngü
 
     private void refresh() {
+        long startedAt = SystemClock.uptimeMillis();
+        guardMsThisRefresh = 0;
+        refreshInner();
+        long took = SystemClock.uptimeMillis() - startedAt;
+        if (took >= 120 && startedAt - lastSlowLogAt > 3000) {
+            lastSlowLogAt = startedAt;
+            EventLog.INSTANCE.log(this, EventLog.SLOW, foregroundPkg, null,
+                    "yenileme " + took + " ms (koruma " + guardMsThisRefresh + " ms)", null, "");
+        }
+    }
+
+    private void refreshInner() {
         boolean strict = isStrictActive(this);
         boolean sites = SiteBlocklist.isEnabled(this);
         long nowMs = SystemClock.uptimeMillis();
@@ -326,6 +362,7 @@ public class BlockerService extends AccessibilityService {
         // önüne geçebiliyor, alt menü ise ana pencerede kalıyor. Hepsine bakmak gerekiyor.
         List<AccessibilityNodeInfo> targetRoots = new ArrayList<>();
         List<Rect> targetWins = new ArrayList<>();
+        targetInfos.clear();
 
         List<AccessibilityWindowInfo> windows;
         try {
@@ -369,31 +406,43 @@ public class BlockerService extends AccessibilityService {
                     wi.getBoundsInScreen(r);
                     targetRoots.add(root);
                     targetWins.add(r);
+                    targetInfos.add(wi);
                 }
                 if (sites) checkSite(root, pkg);
             }
-            if (guardNow) guard(root, pkg);
+            if (guardNow) timedGuard(root, pkg);
         }
 
         if (windows.isEmpty()) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return; // geçiş anı; mevcut durumu koru, heartbeat tekrar dener
             CharSequence pkg = root.getPackageName();
-            if (guardNow) guard(root, pkg);
+            if (guardNow) timedGuard(root, pkg);
             if (sites) checkSite(root, pkg);
             if (isTarget(this, pkg)) {
                 Rect r = new Rect();
                 root.getBoundsInScreen(r);
                 targetRoots.add(root);
                 targetWins.add(r);
+                targetInfos.add(null);
             }
         }
 
         updateSiteBlock(sites);
+        flushLauncherStats(nowMs);
 
+        lastTargetRoots = targetRoots;
+        lastTargetInfos.clear();
+        lastTargetInfos.addAll(targetInfos);
         if (targetRoots.isEmpty()) {
             leaveTarget();
             return;
+        }
+        if (C2Recorder.INSTANCE.getArmed() && wm != null) {
+            C2Recorder.INSTANCE.showButton(this, wm, () -> {
+                recordC2("elle");
+                return kotlin.Unit.INSTANCE;
+            });
         }
         if (!targetInFront) {
             targetInFront = true;
@@ -448,6 +497,8 @@ public class BlockerService extends AccessibilityService {
     }
 
     private void leaveTarget() {
+        if (targetInFront) C2Recorder.INSTANCE.hideButton(wm);
+
         targetInFront = false;
         lastSlots = null;
         lastSafeNode = null;
@@ -477,6 +528,7 @@ public class BlockerService extends AccessibilityService {
             return;
         }
         if (allNull(shownRects) && candidate != null) {
+            logCover("katman açıldı", candidate);
             show(candidate);
             hasPending = false;
             scheduleRefresh(MOVE_SETTLE_MS); // ilk konum animasyon ortasında okunmuş olabilir; doğrula
@@ -487,6 +539,7 @@ public class BlockerService extends AccessibilityService {
             if (bridge == null) {
                 // Büyük sıçrama (klavye açıldı, menü yukarı çıktı): eski yerde beklemek sekmeyi
                 // açıkta bırakır. Hemen taşı, sonraki okumalar konumu düzeltir.
+                logCover("sıçrama", candidate);
                 show(candidate);
                 hasPending = false;
                 scheduleRefresh(MOVE_SETTLE_MS);
@@ -503,6 +556,7 @@ public class BlockerService extends AccessibilityService {
         }
         long wait = (candidate == null ? HIDE_SETTLE_MS : MOVE_SETTLE_MS) - (now - pendingSince);
         if (wait <= 0) {
+            logCover(candidate == null ? "katman kalktı" : "taşındı", candidate);
             show(candidate);
             hasPending = false;
             scheduleRefresh(MOVE_SETTLE_MS);
@@ -714,19 +768,33 @@ public class BlockerService extends AccessibilityService {
     private void redirectIfOnBlockedTab(List<AccessibilityNodeInfo> roots, List<AccessibilityNodeInfo> tabs,
                                         Rect win, int floor, boolean imeVisible, boolean detectionWorks) {
         boolean onBlocked = false;
+        String why = null;
         if (tabs != null) {
             for (int idx : BLOCKED_TABS) {
-                if (hasSelected(tabs.get(idx), 3)) onBlocked = true;
+                if (hasSelected(tabs.get(idx), 3)) {
+                    onBlocked = true;
+                    why = "seçili sekme " + idx;
+                }
             }
         }
         for (int i = 0; i < roots.size() && !onBlocked; i++) {
-            if (looksLikeShuffle(roots.get(i))) onBlocked = true;
+            if (looksLikeShuffle(roots.get(i))) {
+                onBlocked = true;
+                why = "Shuffle metni";
+            }
         }
         if (!onBlocked) return;
 
         long now = SystemClock.uptimeMillis();
         if (now - lastRedirectAt < 1200) return;
         lastRedirectAt = now;
+        if (C2Recorder.INSTANCE.getArmed() && now - lastAutoDumpAt > 5000) {
+            // Engelli sekme: kilit açılmadan, yönlendirmeden hemen önceki ağacı kaydet.
+            lastAutoDumpAt = now;
+            recordC2("otomatik: yönlendirme öncesi (" + why + ")");
+        }
+        EventLog.INSTANCE.log(this, EventLog.REDIRECT, roots.isEmpty() ? null : roots.get(0).getPackageName(),
+                lastC2Class, why, null, tabs != null ? "Sohbet sekmesine tıkla" : "tahmini konuma dokun");
 
         if (tabs != null) {
             AccessibilityNodeInfo safe = tabs.get(SAFE_TAB);
@@ -784,6 +852,8 @@ public class BlockerService extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         if (now - lastFastRedirectAt < 300) return;
         lastFastRedirectAt = now;
+        EventLog.INSTANCE.log(this, EventLog.REDIRECT, null, lastC2Class, "engelli sekmeye dokunuş",
+                null, "hızlı yönlendirme");
         AccessibilityNodeInfo safe = lastSafeNode;
         boolean done = false;
         if (safe != null && safe.refresh()) done = clickNodeOrAncestor(safe);
@@ -947,6 +1017,8 @@ public class BlockerService extends AccessibilityService {
         lastBlockedHost = host;
         lastSiteBlockAt = now;
         if (fresh) SiteBlocklist.countBlock(this);
+        EventLog.INSTANCE.log(this, EventLog.SITE, pkg, lastClassOf.get(pkg), "listede eşleşme",
+                EventLog.INSTANCE.maskHost(host), "tam ekran katman");
 
         // Başka bir uygulamanın içinde açılan Chrome sekmesiyse (Custom Tab) kapat düğmesine bas.
         List<AccessibilityNodeInfo> close = root.findAccessibilityNodeInfosByViewId(pkg + ":id/close_button");
@@ -1138,31 +1210,46 @@ public class BlockerService extends AccessibilityService {
         boolean installer = contains(INSTALLER_PKGS, pkg);
         boolean settings = !installer && contains(SETTINGS_PKGS, pkg);
         if (!launcher && !installer && !settings) return;
-        if (!hasVisibleText(root, getString(R.string.app_name), false)) return;
+        String nameHit = visibleMatch(root, getString(R.string.app_name), false);
+        if (nameHit == null) return;
 
-        boolean danger;
+        // Hangi kural tuttu ve hangi metin: olay günlüğü için.
+        String rule = null;
+        String hit = null;
         if (settings) {
             // Erişilebilirlik sayfası VOCD'nin açıklamasını gösterir; uygulama bilgisi düğmeleri.
-            danger = hasVisibleText(root, getString(R.string.guard_marker), false);
-            for (int i = 0; i < SETTINGS_DANGER.length && !danger; i++) {
-                danger = hasVisibleText(root, SETTINGS_DANGER[i], true);
+            hit = visibleMatch(root, getString(R.string.guard_marker), false);
+            if (hit != null) rule = "işaret metni";
+            for (int i = 0; i < SETTINGS_DANGER.length && hit == null; i++) {
+                hit = visibleMatch(root, SETTINGS_DANGER[i], true);
+                if (hit != null) rule = "düğme: " + SETTINGS_DANGER[i];
             }
-            for (int i = 0; i < SETTINGS_CONFIRM.length && !danger; i++) {
-                danger = hasVisibleText(root, SETTINGS_CONFIRM[i], false);
+            for (int i = 0; i < SETTINGS_CONFIRM.length && hit == null; i++) {
+                hit = visibleMatch(root, SETTINGS_CONFIRM[i], false);
+                if (hit != null) rule = "onay: " + SETTINGS_CONFIRM[i];
             }
         } else {
             // Kurulum aracı ya da ana ekranın kaldırma menüsü / onay kutusu.
-            danger = false;
-            for (int i = 0; i < UNINSTALL_WORDS.length && !danger; i++) {
-                danger = hasVisibleText(root, UNINSTALL_WORDS[i], false);
+            for (int i = 0; i < UNINSTALL_WORDS.length && hit == null; i++) {
+                hit = visibleMatch(root, UNINSTALL_WORDS[i], false);
+                if (hit != null) rule = "sözcük: " + UNINSTALL_WORDS[i];
             }
-            if (launcher && !danger) danger = hasVisibleText(root, "Sil", true);
+            if (launcher && hit == null) {
+                hit = visibleMatch(root, "Sil", true);
+                if (hit != null) rule = "düğme: Sil";
+            }
         }
-        if (!danger) return;
+        if (hit == null) return;
 
         long now = SystemClock.uptimeMillis();
-        if (now - lastGuardAt < 800) return;
+        if (now - lastGuardAt < 800) {
+            EventLog.INSTANCE.log(this, EventLog.GUARD, pkg, lastClassOf.get(pkg), rule, hit,
+                    "atlandı (800 ms kısıtlaması)");
+            return;
+        }
         lastGuardAt = now;
+        EventLog.INSTANCE.log(this, EventLog.GUARD, pkg, lastClassOf.get(pkg),
+                rule + " · ad: " + EventLog.INSTANCE.clean(nameHit, 24), hit, "geri + ana ekran");
         // Önce geri: açılan menü ya da onay kutusu kapanır (ana ekrandayken ana ekran tuşu
         // ana ekranın kendi onay kutusunu kapatmıyordu). Ardından ana ekran.
         performGlobalAction(GLOBAL_ACTION_BACK);
@@ -1186,6 +1273,108 @@ public class BlockerService extends AccessibilityService {
             if (startsWithWord(n.getText(), text) || startsWithWord(n.getContentDescription(), text)) return true;
         }
         return false;
+    }
+
+    /** hasVisibleText gibi, ama eşleşen görünümün metnini (yoksa açıklamasını) döndürür. */
+    private static String visibleMatch(AccessibilityNodeInfo root, String text, boolean exact) {
+        List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
+        if (found == null) return null;
+        for (AccessibilityNodeInfo n : found) {
+            if (!n.isVisibleToUser()) continue;
+            if (exact && !startsWithWord(n.getText(), text) && !startsWithWord(n.getContentDescription(), text)) {
+                continue;
+            }
+            CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+            return t != null ? t.toString() : text;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- tanılama
+
+    private static boolean isLauncher(String pkg) {
+        return pkg.contains("launcher") || pkg.equals("com.miui.home");
+    }
+
+    /** Pencere değişimi: sınıf adını sakla ve ilgili paketlerde günlüğe yaz. */
+    private void noteWindowClass(String pkg, CharSequence cls) {
+        String c = cls != null ? cls.toString() : "";
+        if (lastClassOf.size() > 64) lastClassOf.clear();
+        lastClassOf.put(pkg, c);
+        boolean target = isTarget(this, pkg);
+        if (target) lastC2Class = c;
+        if (target || isGuarded(pkg) || contains(INSTALLER_PKGS, pkg)) {
+            EventLog.INSTANCE.window(this, pkg, cls);
+        }
+    }
+
+    private static String eventText(AccessibilityEvent e) {
+        StringBuilder sb = new StringBuilder();
+        for (CharSequence t : e.getText()) {
+            if (t == null) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(t);
+        }
+        if (sb.length() == 0 && e.getContentDescription() != null) sb.append(e.getContentDescription());
+        return sb.toString();
+    }
+
+    /** Sıkı mod taramasının süresini ölç; ana ekranda yapılanları ayrıca say. */
+    private void timedGuard(AccessibilityNodeInfo root, CharSequence pkg) {
+        long t0 = SystemClock.uptimeMillis();
+        guard(root, pkg);
+        long took = SystemClock.uptimeMillis() - t0;
+        guardMsThisRefresh += took;
+        if (pkg != null && isLauncher(pkg.toString())) {
+            if (launcherScans == 0) launcherStatSince = t0;
+            launcherScans++;
+            launcherScanMs += took;
+        }
+    }
+
+    /**
+     * Ana ekran taramaları 5 sn'de bir özetlenir: sayı çok ya da toplam süre uzunsa günlüğe
+     * yazılır. Sorgular ana ekranın arayüz iş parçacığında çalıştığı için dokunuşları
+     * geciktirip geciktirmediği buradan görülür.
+     */
+    private void flushLauncherStats(long now) {
+        if (launcherScans == 0 || now - launcherStatSince < 5000) return;
+        if (launcherScans >= 10 || launcherScanMs >= 200) {
+            EventLog.INSTANCE.log(this, EventLog.SLOW, "ana ekran", null,
+                    launcherScans + " tarama / " + (now - launcherStatSince) / 1000 + " sn, toplam "
+                            + launcherScanMs + " ms", null, "");
+        }
+        launcherScans = 0;
+        launcherScanMs = 0;
+    }
+
+    /** C2 katmanının açılıp kapanması ve sıçramaları (taşımalar en sık 300 ms'de bir). */
+    private void logCover(String what, Rect[] rects) {
+        long now = SystemClock.uptimeMillis();
+        boolean edge = what.startsWith("katman");
+        if (!edge && now - lastCoverLogAt < 300) return;
+        lastCoverLogAt = now;
+        StringBuilder sb = new StringBuilder();
+        if (rects != null) {
+            for (Rect r : rects) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(r == null ? "-" : r.toShortString());
+            }
+        }
+        EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, what, null, sb.toString());
+    }
+
+    /** C2'nin şu anki pencerelerini kaydediciye ver. */
+    private void recordC2(String label) {
+        List<AccessibilityNodeInfo> roots = lastTargetRoots;
+        if (roots.isEmpty()) {
+            Toast.makeText(this, "C2 penceresi okunamadı, bir saniye sonra tekrar dene", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CharSequence pkg = roots.get(0).getPackageName();
+        List<AccessibilityWindowInfo> infos = new ArrayList<>(lastTargetInfos);
+        while (infos.size() < roots.size()) infos.add(null);
+        C2Recorder.INSTANCE.dump(this, pkg != null ? pkg.toString() : "?", infos, roots, label, lastC2Class);
     }
 
     /** "Kaldır" → "Kaldır", "KALDIR", "Kaldır (12 MB)" evet; "Pil kullanımı" hayır. */
@@ -1293,6 +1482,8 @@ public class BlockerService extends AccessibilityService {
                     offX[i] -= dx;
                     offY[i] -= dy;
                     fixBlocked[i] = true;
+                    EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, "düzeltme geri alındı " + i,
+                            null, "off=" + offX[i] + "," + offY[i]);
                     relayout(i, now);
                     continue;
                 }
@@ -1314,6 +1505,8 @@ public class BlockerService extends AccessibilityService {
             offX[i] = nx;
             offY[i] = ny;
             fixApplied[i] = true;
+            EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, "kayma düzeltmesi " + i,
+                    null, "dx=" + dx + " dy=" + dy + " → off=" + nx + "," + ny);
             relayout(i, now);
         }
     }

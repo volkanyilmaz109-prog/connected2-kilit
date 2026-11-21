@@ -574,6 +574,9 @@ private fun SettingsTab(
         }
     }
 
+    SectionTitle("Tanılama")
+    DiagnosticsCard(tick)
+
     SectionTitle("Güncelleme")
     UpdateCard()
 

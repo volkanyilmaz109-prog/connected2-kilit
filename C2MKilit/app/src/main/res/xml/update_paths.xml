@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- Olay günlüğü ve C2 ekran kayıtları: yalnızca kullanıcı "Paylaş"a basınca dışarı verilir -->
+    <files-path name="logs" path="logs/" />
 </paths>

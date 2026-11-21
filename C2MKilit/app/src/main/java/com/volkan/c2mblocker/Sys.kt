@@ -101,6 +101,25 @@ object Sys {
         }
     }
 
+    /**
+     * Uygulama klasöründeki bir metin dosyasını Android'in paylaşım sayfasıyla paylaş. Serbest
+     * süre açmaz; dönünce uygulama kilitliyse şifre yeniden istenir.
+     */
+    fun shareFile(ctx: Context, file: java.io.File, title: String) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".updates", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(title, uri)
+        try {
+            ctx.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: RuntimeException) {
+            Toast.makeText(ctx, "Paylaşım açılamadı", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun copyText(ctx: Context, label: String, text: String) {
         ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Kopyalandı", Toast.LENGTH_SHORT).show()
