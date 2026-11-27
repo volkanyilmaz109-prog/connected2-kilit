@@ -571,6 +571,9 @@ fun SettingsTab(state: PanelState, diagnostics: @Composable () -> Unit) {
         UninstallRow()
     }
 
+    SectionTitle("Güçlendirme (ADB)")
+    HardenCard(tick)
+
     SectionTitle("Şifre")
     SectionCard {
         ActionRow(Icons.Rounded.Key, "Yeni şifre oluştur", "Eski şifre hemen geçersiz olur") {

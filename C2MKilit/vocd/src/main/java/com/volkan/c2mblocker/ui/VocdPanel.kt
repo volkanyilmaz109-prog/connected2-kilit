@@ -163,6 +163,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
 
     SectionTitle("Tüm uygulamalarda filtre")
     PrivateDnsCard(net)
+    DnsLockCard(tick)
 
     SectionTitle("Tanılama")
     SiteDiagCard(tick)

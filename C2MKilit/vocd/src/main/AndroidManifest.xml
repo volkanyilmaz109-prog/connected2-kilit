@@ -7,6 +7,8 @@
 
     <!-- Android 11+ paket görünürlüğü: kurulu tarayıcıları bulmak için web adresi açabilen uygulamalar -->
     <queries>
+        <!-- Faz 6: karşılıklı onarım için diğer uygulama kurulu mu -->
+        <package android:name="com.volkan.voc2" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />

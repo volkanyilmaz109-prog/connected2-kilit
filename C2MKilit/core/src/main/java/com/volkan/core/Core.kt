@@ -19,6 +19,8 @@ data class AppConfig(
     val releaseTagPrefix: String,
     /** Sürümdeki APK adının öneki: "VOCD-" → VOCD-v5.0.apk. */
     val apkPrefix: String,
+    /** Diğer uygulamanın erişilebilirlik bileşeni (karşılıklı onarım, Faz 6), "paket/sınıf". */
+    val partnerService: String? = null,
 )
 
 object Core {

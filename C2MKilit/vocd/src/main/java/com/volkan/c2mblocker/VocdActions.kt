@@ -21,5 +21,6 @@ object VocdActions {
         Commitments.register(SITE_REMOVE) { ctx, arg -> SiteJobs.remove(ctx, arg) }
         Commitments.register(SITES_CLEAR) { ctx, _ -> SiteJobs.clear(ctx) }
         Commitments.register(APP_UNBLOCK) { ctx, arg -> AppBlocklist.remove(ctx, arg) }
+        DnsLock.register()
     }
 }

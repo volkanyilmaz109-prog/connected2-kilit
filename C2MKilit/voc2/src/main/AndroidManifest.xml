@@ -3,6 +3,8 @@
 
     <!-- Android 11+ paket görünürlüğü: C2 ekran kaydına uygulamanın sürümünü yazmak için -->
     <queries>
+        <!-- Faz 6: karşılıklı onarım için diğer uygulama kurulu mu -->
+        <package android:name="com.volkan.c2mblocker" />
         <package android:name="com.connected2.ozzy.c2m" />
     </queries>
 

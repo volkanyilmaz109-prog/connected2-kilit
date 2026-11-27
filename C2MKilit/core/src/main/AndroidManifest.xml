@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- GitHub'dan güncelleme (VOCD'de ayrıca liste indirme) için -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- İndirilen güncellemeyi Android'in kurulum ekranında açmak için; kurulumu kullanıcı onaylar -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Faz 6: yalnızca kullanıcı bilgisayardan bir kez "adb shell pm grant" ile verirse işe yarar.
+         Kapatılan erişilebilirlik servisini geri açmak (ve VOCD'de Özel DNS'i zorlamak) için. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- Açılışta onarım (izin verildiyse) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>
         <!-- Cihaz yöneticisi: etkinken uygulama yönetici yetkisi kaldırılmadan silinemez -->
@@ -20,6 +28,16 @@
                 android:resource="@xml/device_admin" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Açılışta ve 15 dk'lık alarmda kendini onarma (Faz 6) -->
+        <receiver
+            android:name="com.volkan.core.HealReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.volkan.core.HEAL" />
             </intent-filter>
         </receiver>
 
