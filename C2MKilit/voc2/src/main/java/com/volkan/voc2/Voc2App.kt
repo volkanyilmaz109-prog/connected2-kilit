@@ -2,6 +2,7 @@ package com.volkan.voc2
 
 import android.app.Application
 import com.volkan.core.AppConfig
+import com.volkan.core.Commitments
 import com.volkan.core.Core
 
 class Voc2App : Application() {
@@ -17,5 +18,6 @@ class Voc2App : Application() {
                 apkPrefix = "VOC2-",
             )
         )
+        Commitments.register(C2Targets.KIND_TARGETS_SET) { ctx, arg -> C2Targets.setTargets(ctx, arg) }
     }
 }

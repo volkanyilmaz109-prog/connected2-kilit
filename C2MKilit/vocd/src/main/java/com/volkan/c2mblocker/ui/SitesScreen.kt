@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -59,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.volkan.core.LockPolicy
 import com.volkan.c2mblocker.SiteBlocklist
+import com.volkan.c2mblocker.VocdActions
+import com.volkan.core.Commitments
 import com.volkan.core.Sys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,6 +78,10 @@ fun SitesScreen(onBack: () -> Unit) {
     var single by rememberSaveable { mutableStateOf("") }
     var dialog by rememberSaveable { mutableStateOf(SitesDialog.None) }
     val busy = SiteJobs.busy
+    var pendingVersion by remember { mutableIntStateOf(0) }
+    val pending = remember(pendingVersion, SiteJobs.generation) {
+        Commitments.list(ctx).filter { it.kind == VocdActions.SITE_REMOVE }
+    }
 
     val sites by produceState(initialValue = emptyList<String>(), SiteJobs.generation) {
         value = withContext(Dispatchers.Default) { SiteBlocklist.sorted(ctx) }
@@ -270,8 +277,19 @@ fun SitesScreen(onBack: () -> Unit) {
                                 )
                             }
                         }
-                        IconButton(onClick = { SiteJobs.remove(ctx, domain) }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "$domain sitesini listeden çıkar")
+                        val pendingRemove = pending.firstOrNull { it.arg == domain }
+                        if (pendingRemove != null) {
+                            TextButton(onClick = {
+                                Commitments.cancel(ctx, pendingRemove.id)
+                                pendingVersion++
+                            }) { Text("Silinecek · ${pendingStatus(ctx, pendingRemove)} · iptal") }
+                        } else {
+                            IconButton(onClick = {
+                                requestRelax(ctx, VocdActions.SITE_REMOVE, domain, VocdActions.removeLabel(domain))
+                                pendingVersion++
+                            }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "$domain sitesini listeden çıkar")
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -293,10 +311,15 @@ fun SitesScreen(onBack: () -> Unit) {
             onDismissRequest = { dialog = SitesDialog.None },
             icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
             title = { Text("Tüm siteler silinsin mi?") },
-            text = { Text("%,d site listeden çıkarılacak. Bu geri alınamaz.".format(sites.size)) },
+            text = {
+                Text(
+                    "%,d site, bekleme süresi dolduktan sonra listeden çıkarılacak. O zamana kadar iptal edebilirsin."
+                        .format(sites.size),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    SiteJobs.clear(ctx)
+                    requestRelax(ctx, VocdActions.SITES_CLEAR, "", "Tüm siteleri sil")
                     dialog = SitesDialog.None
                 }) { Text("Sil", color = MaterialTheme.colorScheme.error) }
             },

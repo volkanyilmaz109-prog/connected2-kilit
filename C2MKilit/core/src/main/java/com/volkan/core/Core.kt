@@ -32,6 +32,7 @@ object Core {
     @JvmStatic
     fun init(config: AppConfig) {
         cfg = config
+        CoreActions.register()
     }
 }
 

@@ -29,6 +29,14 @@ class C2TargetsTest {
     }
 
     @Test
+    fun removingAPackageIsARelaxation() {
+        assertFalse(C2Targets.removesAny("a.b", "a.b, c.d"))
+        assertFalse(C2Targets.removesAny("a.b,c.d", " c.d , a.b "))
+        assertTrue(C2Targets.removesAny("a.b,c.d", "a.b"))
+        assertTrue(C2Targets.removesAny("a.b", ""))
+    }
+
+    @Test
     fun recentListKeepsNewestFirstWithoutDuplicates() {
         assertEquals(listOf("a"), C2Targets.pushRecent(emptyList(), "a", 3))
         assertEquals(listOf("b", "a"), C2Targets.pushRecent(listOf("a"), "b", 3))

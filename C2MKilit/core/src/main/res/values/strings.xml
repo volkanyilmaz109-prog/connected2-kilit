@@ -8,12 +8,12 @@
     <!-- Uygulamanın service_description'ından benzersiz bir parça: kendi erişilebilirlik sayfasını tanımak için -->
     <string name="guard_marker" translatable="false">guard_marker</string>
 
-    <string name="guard_toast">Sıkı mod bu ekranı koruyor. Değiştirmek için %1$s → Ayarlar → Sıkı mod\'dan korumayı kısa süre kapat.</string>
+    <string name="guard_toast">Sıkı mod bu ekranı koruyor. Değiştirmek için %1$s → Ayarlar → Sıkı mod → Geçici kapat (bekleme süresinden sonra).</string>
     <string name="core_secret_label">%1$s şifresi</string>
     <string name="core_setup_body">Bu şifre olmadan %1$s açılmaz ve sıkı mod kapatılamaz. Şifre bir daha gösterilmeyecek; şimdi kopyala ve güvenli bir yere kaydet. Kendi elinin kolay ulaşamayacağı bir yer olsun: güvendiğin birine gönder ya da bir şifre yöneticisine koy.</string>
     <string name="core_locked_title">%1$s kilitli</string>
     <string name="core_strict_body">Açıkken %1$s\'nin uygulama bilgisi, erişilebilirlik sayfası ve kaldırma ekranı açılmaz. Şifreyi girmek korumayı kapatmaz.</string>
-    <string name="core_strict_hint">Koruma açık. %1$s\'yi bilerek kaldırmak ya da ayarını değiştirmek için korumayı kısa süre kapat.</string>
+    <string name="core_strict_hint">Koruma açık. Korumayı geçici kapatmak ya da sıkı modu kapatmak bekleme süresinden sonra yürürlüğe girer. %1$s\'yi kaldırmak için aşağıdaki Taahhüt bölümünü kullan.</string>
     <string name="core_admin_description">Sıkı mod açıkken bu uygulamanın kaldırılmasını engeller. Başka hiçbir yetki kullanılmaz.</string>
     <string name="core_admin_explanation">Cihaz yöneticisi etkinken %1$s, yönetici yetkisi kaldırılmadan silinemez. Yetkiyi kaldırma ekranını sıkı mod korur. Uygulama bu yetkiyle başka hiçbir şey yapmaz.</string>
     <string name="core_admin_disable_warning">Yönetici yetkisi kaldırılırsa %1$s silinebilir hale gelir.</string>

@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.volkan.c2mblocker.BrowserApps
 import com.volkan.c2mblocker.SiteBlocklist
+import com.volkan.c2mblocker.VocdActions
+import com.volkan.core.Commitments
+import com.volkan.core.ui.requestRelax
 import com.volkan.core.ui.ActionRow
 import com.volkan.core.ui.DashboardScaffold
 import com.volkan.core.ui.EventLogCard
@@ -84,7 +87,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
     }
     val siteCount = loadedCount ?: 0
     val siteBlocks = remember(tick) { SiteBlocklist.blockCount(ctx) }
-    var sitesOn by remember { mutableStateOf(SiteBlocklist.isEnabled(ctx)) }
+    var sitesOn by remember(tick) { mutableStateOf(SiteBlocklist.isEnabled(ctx)) }
     val net by rememberNetState()
     val dnsOn = net?.privateDnsHost != null
     val browserCount by produceState<Int?>(null) {
@@ -106,7 +109,15 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
                 .fillMaxWidth()
                 .toggleable(
                     value = sitesOn,
-                    onValueChange = { sitesOn = it; SiteBlocklist.setEnabled(ctx, it) },
+                    onValueChange = { on ->
+                        if (on) {
+                            sitesOn = true
+                            SiteBlocklist.setEnabled(ctx, true)
+                            Commitments.cancel(ctx, VocdActions.SITES_OFF, "")
+                        } else {
+                            requestRelax(ctx, VocdActions.SITES_OFF, "", "Tarayıcı engelini kapat")
+                        }
+                    },
                     role = Role.Switch,
                 )
                 .padding(16.dp),

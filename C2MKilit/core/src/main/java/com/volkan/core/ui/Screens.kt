@@ -124,6 +124,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 import androidx.compose.ui.res.stringResource
+import com.volkan.core.Commitments
 import com.volkan.core.Core
 import com.volkan.core.R
 
@@ -154,6 +155,16 @@ fun CoreApp(panel: @Composable (onLock: () -> Unit) -> Unit) {
     // Geçici çıkış dönüşte biter. Yarı saydam ekranlar (paylaşım sayfası) ON_STOP üretmeyebilir;
     // bu yüzden ON_RESUME'da da temizlenir, sonraki gerçek çıkış kilitlesin.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Sys.leave = null }
+
+    // Süresi dolmuş gecikmeli istekler panel açılınca uygulanır (bildirim gelmez).
+    LaunchedEffect(unlocked) {
+        if (unlocked) {
+            val applied = Commitments.applyDue(ctx)
+            if (applied.isNotEmpty()) {
+                Toast.makeText(ctx, "Yürürlüğe girdi: " + applied.joinToString(", "), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     // Ekran yaşamından bağımsız işlerin (ör. içe aktarma) sonucu: panel açıkken göster.
     val pending = CoreNotices.pending
@@ -190,6 +201,7 @@ private fun SetupScreen(onDone: () -> Unit) {
     val ctx = LocalContext.current
     var password by rememberSaveable { mutableStateOf(Vault.generate()) }
     var saved by rememberSaveable { mutableStateOf(false) }
+    var delay by rememberSaveable { mutableLongStateOf(Commitments.DEFAULT_DELAY_MS) }
 
     Column(
         Modifier
@@ -230,8 +242,11 @@ private fun SetupScreen(onDone: () -> Unit) {
 
         CheckRow(saved, onChange = { saved = it }, text = "Şifreyi güvenli bir yere kaydettim")
 
+        DelayPicker(selected = delay, onSelect = { delay = it })
+
         Button(
             onClick = {
+                Commitments.setInitialDelay(ctx, delay)
                 Vault.setPassword(ctx, password)
                 Vault.setStrict(ctx, true)
                 Vault.registerSuccess(ctx)
@@ -398,7 +413,7 @@ fun DashboardScaffold(
         }
     }
     val serviceOn = remember(tick) { Sys.isServiceEnabled(ctx) }
-    var strict by remember { mutableStateOf(Vault.isStrict(ctx)) }
+    var strict by remember(tick) { mutableStateOf(Vault.isStrict(ctx)) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // Sekme başına bir kaydırma durumu, geçiş animasyonunun dışında: sekme değişince konum kalsın.
     val scrolls = tabs.map { rememberScrollState() }
@@ -451,7 +466,15 @@ fun DashboardScaffold(
                         tick = tick,
                         serviceOn = serviceOn,
                         strict = strict,
-                        setStrict = { strict = it; Vault.setStrict(ctx, it) },
+                        setStrict = { on ->
+                            if (on) {
+                                strict = true
+                                Vault.setStrict(ctx, true)
+                                Commitments.cancel(ctx, Commitments.KIND_STRICT_OFF, "")
+                            } else {
+                                requestRelax(ctx, Commitments.KIND_STRICT_OFF, "", "Sıkı modu kapat")
+                            }
+                        },
                         lock = onLock,
                     ),
                 )
@@ -533,8 +556,20 @@ fun SettingsTab(state: PanelState, diagnostics: @Composable () -> Unit) {
         graceMs = graceMs,
         onStrictChange = onStrictChange,
         onLockNow = { Vault.endGrace(ctx); onLock() },
-        onUnguard = { Vault.extendGrace(ctx, Vault.GRACE_MS); graceMs = Vault.graceRemainingMs(ctx) },
+        onUnguard = {
+            requestRelax(ctx, Commitments.KIND_UNGUARD, "", "Korumayı ${Vault.GRACE_MS / 60_000} dk kapat", needsConfirm = true)
+        },
     )
+
+    SectionTitle("Bekleyen istekler")
+    PendingCard(tick)
+
+    SectionTitle("Taahhüt")
+    SectionCard {
+        DelayRow(tick)
+        RowDivider()
+        UninstallRow()
+    }
 
     SectionTitle("Şifre")
     SectionCard {
@@ -596,7 +631,7 @@ private fun StrictCard(
                     Icon(Icons.Rounded.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "Ayarlar ${formatMs(graceMs)} daha serbest",
+                        "Koruma ${formatMs(graceMs)} daha kapalı",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
@@ -615,7 +650,7 @@ private fun StrictCard(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onUnguard, modifier = Modifier.heightIn(min = 48.dp)) { Text("10 dk kapat") }
+                    TextButton(onClick = onUnguard, modifier = Modifier.heightIn(min = 48.dp)) { Text("Geçici kapat") }
                 }
             }
         }

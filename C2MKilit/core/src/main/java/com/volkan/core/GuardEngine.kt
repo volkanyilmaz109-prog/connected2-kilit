@@ -57,6 +57,7 @@ class GuardEngine(private val service: AccessibilityService, private val handler
     private var lastLogAt = Long.MIN_VALUE / 2
     private var lastLogRule: String? = null
 
+    private var lastObserveAt = Long.MIN_VALUE / 2
     private var checkPending = false
     private var checkDueAt = 0L
     private var lastCheckAt = Long.MIN_VALUE / 2
@@ -106,6 +107,11 @@ class GuardEngine(private val service: AccessibilityService, private val handler
             EventLog.log(service, EventLog.TAP, pkg, event.className, "ana ekran dokunuşu", eventText(event), "")
         }
         val now = SystemClock.elapsedRealtime()
+        if (now - lastObserveAt > OBSERVE_MS) {
+            // Gecikme sayaçlarının ilerlemesini kaydet (yeniden başlatmaya dayanıklılık).
+            lastObserveAt = now
+            Vault.observeTimers(service)
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null) {
             noteClass(pkg, event.className)
             installerPause.onWindow(pkg, ownPkg, now)
@@ -360,6 +366,8 @@ class GuardEngine(private val service: AccessibilityService, private val handler
     companion object {
         /** İçerik değişimlerinde iki tarama arası en kısa süre. */
         private const val CONTENT_THROTTLE_MS = 150L
+        /** Gecikme sayaçlarının kaydedilme aralığı. */
+        private const val OBSERVE_MS = 60_000L
         /** Katman açıkken ekranın yeniden denetlenme aralığı. */
         private const val WATCH_MS = 200L
         /** Katman en az bu kadar açık kalır (yanıp sönmesin). */

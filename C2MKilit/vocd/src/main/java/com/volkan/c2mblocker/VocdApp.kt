@@ -18,5 +18,6 @@ class VocdApp : Application() {
                 apkPrefix = "VOCD-",
             )
         )
+        VocdActions.register()
     }
 }

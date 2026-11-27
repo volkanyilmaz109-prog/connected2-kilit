@@ -18,8 +18,11 @@ object Vault {
     private const val ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
     private const val ITERATIONS = 20_000
     private const val FREE_ATTEMPTS = 5
-    /** "Korumayı 10 dk kapat" düğmesi. */
+    /** Geçici korumasızlığın süresi (bekleme süresi dolup "Uygula"ya basılınca başlar). */
     const val GRACE_MS = 10 * 60_000L
+    private const val KEY_GRACE_PROGRESS = "grace_progress"
+    private const val KEY_LOCK_PROGRESS = "lock_progress"
+    private const val KEY_LOCK_DURATION = "lock_duration"
 
     private val random = SecureRandom()
 
@@ -61,40 +64,66 @@ object Vault {
     fun registerSuccess(ctx: Context) {
         prefs(ctx).edit()
             .putInt(Prefs.KEY_FAILS, 0)
+            .remove(KEY_LOCK_PROGRESS)
             .putLong(Prefs.KEY_LOCK_UNTIL, 0)
             .apply()
-        // Şifreyi girmek silme korumasını kendiliğinden kapatmaz. Yalnızca Ayarlar sekmesindeki
-        // "10 dk kapat" kısa süre serbest bırakır.
+        // Şifreyi girmek silme korumasını kendiliğinden kapatmaz. Korumayı geçici kapatmak da
+        // bir gevşetme: bekleme süresinden sonra yürürlüğe girer (Commitments.KIND_UNGUARD).
     }
 
+    /**
+     * Yanlış şifre: 5 denemeden sonra giderek uzayan bekleme. Bekleme cihaz saatiyle değil
+     * [Progress] ile ölçülür: saati ileri almak beklemeyi bitirmez (B3).
+     */
     fun registerFailure(ctx: Context) {
         val p = prefs(ctx)
         val fails = p.getInt(Prefs.KEY_FAILS, 0) + 1
         val edit = p.edit().putInt(Prefs.KEY_FAILS, fails)
         if (fails >= FREE_ATTEMPTS) {
             val factor = 1L shl minOf(fails - FREE_ATTEMPTS, 7) // 30 sn → en fazla 64 dk
-            edit.putLong(Prefs.KEY_LOCK_UNTIL, System.currentTimeMillis() + 30_000L * factor)
+            edit.putString(KEY_LOCK_PROGRESS, Progress.start(DelayClock.now(ctx)).encode())
+                .putLong(KEY_LOCK_DURATION, 30_000L * factor)
         }
         edit.apply()
     }
 
-    fun lockoutRemainingMs(ctx: Context): Long =
-        (prefs(ctx).getLong(Prefs.KEY_LOCK_UNTIL, 0) - System.currentTimeMillis()).coerceAtLeast(0)
-
-    /** Şifre girildikten sonra sıkı modun ayarları serbest bıraktığı süre. */
-    fun graceRemainingMs(ctx: Context): Long =
-        (prefs(ctx).getLong(Prefs.KEY_GRACE_UNTIL, 0) - System.currentTimeMillis()).coerceAtLeast(0)
-
-    fun extendGrace(ctx: Context, ms: Long = GRACE_MS) {
-        val until = System.currentTimeMillis() + ms
+    fun lockoutRemainingMs(ctx: Context): Long {
         val p = prefs(ctx)
-        // Daha uzun süren bir serbest süreyi kısaltma.
-        if (p.getLong(Prefs.KEY_GRACE_UNTIL, 0) >= until) return
-        p.edit().putLong(Prefs.KEY_GRACE_UNTIL, until).apply()
+        val progress = Progress.decode(p.getString(KEY_LOCK_PROGRESS, null)) ?: return 0
+        val done = progress.observe(DelayClock.now(ctx)).accumulated
+        return (p.getLong(KEY_LOCK_DURATION, 0) - done).coerceAtLeast(0)
+    }
+
+    /** Geçici korumasızlığın kalan süresi (Commitments.KIND_UNGUARD süresi dolup başlatıldıysa). */
+    fun graceRemainingMs(ctx: Context): Long {
+        val progress = Progress.decode(prefs(ctx).getString(KEY_GRACE_PROGRESS, null)) ?: return 0
+        return (GRACE_MS - progress.observe(DelayClock.now(ctx)).accumulated).coerceAtLeast(0)
+    }
+
+    /**
+     * Sayaçların ilerlemesini kaydet: yeniden başlatmadan önce geçen süre kaybolmasın
+     * (geçici korumasızlık uzamasın). Servis ara sıra çağırır.
+     */
+    @JvmStatic
+    fun observeTimers(ctx: Context) {
+        val p = prefs(ctx)
+        val now = DelayClock.now(ctx)
+        val e = p.edit()
+        for (key in listOf(KEY_GRACE_PROGRESS, KEY_LOCK_PROGRESS)) {
+            Progress.decode(p.getString(key, null))?.let { e.putString(key, it.observe(now).encode()) }
+        }
+        e.apply()
+        Commitments.observeAll(ctx)
+    }
+
+    /** Korumayı [GRACE_MS] boyunca kapatır. Yalnızca süresi dolmuş bir gecikmeli istekten çağrılır. */
+    fun startGrace(ctx: Context) {
+        prefs(ctx).edit().putString(KEY_GRACE_PROGRESS, Progress.start(DelayClock.now(ctx)).encode()).apply()
     }
 
     fun endGrace(ctx: Context) {
         prefs(ctx).edit()
+            .remove(KEY_GRACE_PROGRESS)
             .putLong(Prefs.KEY_GRACE_UNTIL, 0)
             .putBoolean(Prefs.KEY_UPDATE_GRACE, false)
             .apply()
@@ -102,6 +131,7 @@ object Vault {
 
     fun isStrict(ctx: Context): Boolean = prefs(ctx).getBoolean(Prefs.KEY_STRICT, true)
 
+    /** Açmak anında; kapatmak gecikmeli istekle (Commitments.KIND_STRICT_OFF) yapılır. */
     fun setStrict(ctx: Context, on: Boolean) {
         prefs(ctx).edit().putBoolean(Prefs.KEY_STRICT, on).apply()
     }
@@ -112,7 +142,7 @@ object Vault {
         val p = prefs(ctx)
         return p.getBoolean(Prefs.KEY_STRICT, true) &&
             p.contains(Prefs.KEY_PASS_HASH) &&
-            System.currentTimeMillis() > p.getLong(Prefs.KEY_GRACE_UNTIL, 0)
+            graceRemainingMs(ctx) == 0L
     }
 
     /**

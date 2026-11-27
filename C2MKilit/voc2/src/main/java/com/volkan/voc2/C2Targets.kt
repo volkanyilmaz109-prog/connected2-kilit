@@ -22,6 +22,14 @@ object C2Targets {
         Prefs.of(ctx).edit().putString(KEY_TARGETS, value.trim()).apply()
     }
 
+    /** Gecikmeli istek türü: hedef listesini daraltmak (paket çıkarmak) bir gevşetme. */
+    const val KIND_TARGETS_SET = "targets_set"
+
+    fun parse(value: String): List<String> = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Yeni liste eskisinden en az bir paket çıkarıyor mu (o zaman gecikmeli). */
+    fun removesAny(old: String, new: String): Boolean = !parse(new).containsAll(parse(old))
+
     /** En yeni başta, en fazla [MAX_RECENT] farklı paket. */
     fun recent(ctx: Context): List<String> =
         Prefs.of(ctx).getString(KEY_RECENT, "").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }

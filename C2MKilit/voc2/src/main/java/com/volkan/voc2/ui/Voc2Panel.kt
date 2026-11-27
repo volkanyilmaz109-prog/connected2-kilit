@@ -50,6 +50,7 @@ import com.volkan.core.ui.SectionCard
 import com.volkan.core.ui.SectionTitle
 import com.volkan.core.ui.SettingsTab
 import com.volkan.core.ui.TabSpec
+import com.volkan.core.ui.requestRelax
 import com.volkan.voc2.C2Targets
 
 private val TABS = listOf(
@@ -158,8 +159,15 @@ private fun TargetCard() {
             }
             Button(
                 onClick = {
-                    C2Targets.setTargets(ctx, targets)
-                    Toast.makeText(ctx, "Kaydedildi", Toast.LENGTH_SHORT).show()
+                    val saved = C2Targets.targets(ctx)
+                    if (C2Targets.removesAny(saved, targets)) {
+                        // Paket çıkarmak kilidi gevşetir: bekleme süresinden sonra.
+                        requestRelax(ctx, C2Targets.KIND_TARGETS_SET, targets.trim(), "Hedef listesini değiştir")
+                        targets = saved
+                    } else {
+                        C2Targets.setTargets(ctx, targets)
+                        Toast.makeText(ctx, "Kaydedildi", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("Kaydet") }
