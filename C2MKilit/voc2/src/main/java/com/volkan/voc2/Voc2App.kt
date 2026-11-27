@@ -1,0 +1,21 @@
+package com.volkan.voc2
+
+import android.app.Application
+import com.volkan.core.AppConfig
+import com.volkan.core.Core
+
+class Voc2App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Core.init(
+            AppConfig(
+                prefsName = "voc2",
+                serviceClass = C2LockService::class.java,
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                releaseTagPrefix = "voc2-v",
+                apkPrefix = "VOC2-",
+            )
+        )
+    }
+}

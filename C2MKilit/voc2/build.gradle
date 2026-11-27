@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+// VOC2: yalnizca connected2.me kilidi. VOCD ile ayni imza anahtari kullanilir.
+// Imza parolalari git disindaki keystore.properties dosyasinda
+def imza = new Properties()
+def imzaDosyasi = rootProject.file('keystore.properties')
+if (imzaDosyasi.exists()) imzaDosyasi.withInputStream { imza.load(it) }
+
+android {
+    namespace 'com.volkan.voc2'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.volkan.voc2'
+        minSdk 26
+        targetSdk 34
+        // Her güncellemede versionCode'u bir artır; telefondaki sürümün üstüne kurulur.
+        versionCode 1
+        versionName '1.0-faz1'
+    }
+
+    // Güncellemelerin eski sürümün üstüne kurulabilmesi için hep aynı anahtarla imzala.
+    // keystore/c2m.keystore dosyasını kaybetme: kaybolursa uygulamayı silip yeniden kurmak gerekir.
+    signingConfigs {
+        c2m {
+            storeFile file('../keystore/c2m.keystore')
+            storePassword imza['storePassword']
+            keyAlias imza['keyAlias']
+            keyPassword imza['keyPassword']
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.c2m
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig signingConfigs.c2m
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    testImplementation 'junit:junit:4.13.2'
+}

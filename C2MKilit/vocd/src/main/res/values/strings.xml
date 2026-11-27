@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">VOCD</string>
+    <string name="service_description">Tarayıcılarda engellediğin siteleri kapatır ve sıkı modda bu uygulamanın ayar ve kaldırma ekranlarını korur. Ekran içeriği yalnızca bunun için cihazda okunur, hiçbir yere gönderilmez.</string>
+    <!-- service_description içinden benzersiz bir parça: erişilebilirlik ayar sayfasını tanımak için -->
+    <!-- :core GuardEngine okur (kütüphanedeki varsayılanı ezer); lint bunu görmüyor -->
+    <string name="guard_marker" tools:ignore="UnusedResources">Tarayıcılarda engellediğin siteleri</string>
+    <!-- Engel katmanı (servis çizer) -->
+    <string name="site_block_title">Bu site engelli</string>
+    <string name="site_block_message">Bu siteyi kendin engelledin. Dürtü birkaç dakikada geçer; derin bir nefes al.</string>
+    <string name="site_block_back">Geri dön</string>
+    <string name="site_block_home">Ana ekrana git</string>
+</resources>

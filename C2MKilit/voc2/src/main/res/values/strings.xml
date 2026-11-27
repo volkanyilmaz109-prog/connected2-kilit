@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">VOC2</string>
+    <string name="service_description">connected2.me açıkken Keşfet ve Shuffle sekmelerinin üstüne kilit koyar ve bu ekranlara girildiğinde Sohbet sekmesine geri döndürür. Ekran içeriği yalnızca bunun için cihazda okunur, hiçbir yere gönderilmez.</string>
+    <!-- service_description içinden benzersiz bir parça: erişilebilirlik ayar sayfasını tanımak için -->
+    <!-- :core GuardEngine okur (kütüphanedeki varsayılanı ezer); lint bunu görmüyor -->
+    <string name="guard_marker" tools:ignore="UnusedResources">Keşfet ve Shuffle sekmelerinin</string>
+    <string name="tab_block_description">Kilitli sekme</string>
+</resources>

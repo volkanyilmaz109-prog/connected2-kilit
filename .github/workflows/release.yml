@@ -1,5 +1,10 @@
-# "v3.2" gibi bir etiket gönderilince APK'yı derler, imzalar ve GitHub sürümü olarak yayınlar.
-# Telefondaki "Güncelle" butonu bu sürümlerin en sonuncusuna bakar.
+# Etiket gönderilince APK'yı derler, imzalar ve GitHub sürümü olarak yayınlar.
+#   v5.0       → VOCD   (VOCD-v5.0.apk)
+#   voc2-v1.0  → VOC2   (VOC2-v1.0.apk), "latest" işaretlenmez
+# Her uygulamanın güncelleyicisi yalnızca kendi önekine ve kendi APK adına bakar. VOCD 4.0'ın
+# güncelleyicisi /releases/latest'e baktığı için "latest" hep bir VOCD sürümü kalmalı.
+# Etiketteki sürümde "-" varsa (ör. v5.0-faz1) sürüm "ön sürüm" olarak yayınlanır; telefondaki
+# güncelleyiciler ön sürümleri atlar.
 #
 # Gerekli depo sırları (Settings → Secrets and variables → Actions):
 #   KEYSTORE_BASE64  keystore/c2m.keystore dosyasının base64 hali
@@ -8,13 +13,15 @@ name: Sürüm yayınla
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'voc2-v*']
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  vocd:
+    # "v*" deseni "voc2-v1.0"ı da yakalar; onlar aşağıdaki işe kalır.
+    if: ${{ !startsWith(github.ref_name, 'voc2-') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,12 +38,14 @@ jobs:
           java-version: '17'
 
       - name: Etiket versionName ile aynı mı
+        id: surum
         run: |
-          NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle)
+          NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" vocd/build.gradle)
           if [ "v$NAME" != "$GITHUB_REF_NAME" ]; then
-            echo "Etiket $GITHUB_REF_NAME ama app/build.gradle'daki versionName $NAME"
+            echo "Etiket $GITHUB_REF_NAME ama vocd/build.gradle'daki versionName $NAME"
             exit 1
           fi
+          case "$NAME" in *-*) echo "pre=true" >> "$GITHUB_OUTPUT" ;; *) echo "pre=false" >> "$GITHUB_OUTPUT" ;; esac
 
       - name: İmza anahtarını yerleştir
         env:
@@ -62,12 +71,78 @@ jobs:
       - name: Test ve derleme
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+          ./gradlew --no-daemon :core:testReleaseUnitTest :vocd:testReleaseUnitTest :vocd:assembleRelease
 
       - name: APK'yı adlandır
-        run: cp app/build/outputs/apk/release/app-release.apk "VOCD-$GITHUB_REF_NAME.apk"
+        run: cp vocd/build/outputs/apk/release/vocd-release.apk "VOCD-$GITHUB_REF_NAME.apk"
 
       - uses: softprops/action-gh-release@v2
         with:
           files: C2MKilit/VOCD-${{ github.ref_name }}.apk
           generate_release_notes: true
+          prerelease: ${{ steps.surum.outputs.pre }}
+
+  voc2:
+    if: ${{ startsWith(github.ref_name, 'voc2-v') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: C2MKilit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: gradle/actions/wrapper-validation@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Etiket versionName ile aynı mı
+        id: surum
+        run: |
+          NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" voc2/build.gradle)
+          if [ "voc2-v$NAME" != "$GITHUB_REF_NAME" ]; then
+            echo "Etiket $GITHUB_REF_NAME ama voc2/build.gradle'daki versionName $NAME"
+            exit 1
+          fi
+          echo "apk=VOC2-v$NAME.apk" >> "$GITHUB_OUTPUT"
+          case "$NAME" in *-*) echo "pre=true" >> "$GITHUB_OUTPUT" ;; *) echo "pre=false" >> "$GITHUB_OUTPUT" ;; esac
+
+      - name: İmza anahtarını yerleştir
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for s in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!s}" ]; then echo "::error::$s sırrı eksik ya da adı farklı yazılmış"; exit 1; fi
+          done
+          mkdir -p keystore
+          # Windows panosundan yapıştırınca gelen boşluk / satır sonlarını at
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > keystore/c2m.keystore; then
+            echo "::error::KEYSTORE_BASE64 geçerli bir base64 değil"; exit 1
+          fi
+          echo "Anahtar dosyası: $(wc -c < keystore/c2m.keystore) bayt"
+          STORE_PASSWORD="${STORE_PASSWORD//$'\r'/}"
+          KEY_ALIAS="${KEY_ALIAS//$'\r'/}"
+          KEY_PASSWORD="${KEY_PASSWORD//$'\r'/}"
+          printf 'storePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+
+
+      - name: Test ve derleme
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :core:testReleaseUnitTest :voc2:testReleaseUnitTest :voc2:assembleRelease
+
+      - name: APK'yı adlandır
+        run: cp voc2/build/outputs/apk/release/voc2-release.apk "${{ steps.surum.outputs.apk }}"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: C2MKilit/${{ steps.surum.outputs.apk }}
+          generate_release_notes: true
+          prerelease: ${{ steps.surum.outputs.pre }}
+          # VOCD 4.0'ın güncelleyicisi "latest"e bakıyor: VOC2 hiçbir zaman latest olmasın.
+          make_latest: false

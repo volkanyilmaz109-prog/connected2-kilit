@@ -13,4 +13,5 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'C2MKilit'
-include ':app'
+// :core ortak kütüphane; :vocd site engeli (eski app modülü), :voc2 C2 kilidi
+include ':core', ':vocd', ':voc2'

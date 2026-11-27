@@ -1,0 +1,52 @@
+package com.volkan.voc2
+
+import android.content.Context
+import com.volkan.core.GuardEngine
+import com.volkan.core.Prefs
+
+/**
+ * Kilitlenecek uygulama paketleri ve "son görülen uygulamalar" listesi. Kullanıcı C2'yi
+ * açıp VOC2'ye dönünce listeden C2'nin paketini seçip hedefe ekleyebilir.
+ */
+object C2Targets {
+    const val KEY_TARGETS = "targets"
+    const val KEY_RECENT = "recent_pkgs"
+    const val KEY_TABS_DETECTED = "tabs_detected"
+    const val DEFAULT_TARGETS = "com.connected2.ozzy.c2m"
+    const val MAX_RECENT = 5
+
+    fun targets(ctx: Context): String =
+        Prefs.of(ctx).getString(KEY_TARGETS, DEFAULT_TARGETS) ?: DEFAULT_TARGETS
+
+    fun setTargets(ctx: Context, value: String) {
+        Prefs.of(ctx).edit().putString(KEY_TARGETS, value.trim()).apply()
+    }
+
+    /** En yeni başta, en fazla [MAX_RECENT] farklı paket. */
+    fun recent(ctx: Context): List<String> =
+        Prefs.of(ctx).getString(KEY_RECENT, "").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Servis çağırır: aday paketi listenin başına koyar; liste değişmediyse yazmaz. */
+    @JvmStatic
+    fun remember(ctx: Context, pkg: String) {
+        val cur = recent(ctx)
+        val next = pushRecent(cur, pkg, MAX_RECENT)
+        if (next != cur) Prefs.of(ctx).edit().putString(KEY_RECENT, next.joinToString(",")).apply()
+    }
+
+    internal fun pushRecent(list: List<String>, pkg: String, max: Int): List<String> =
+        (listOf(pkg) + list.filter { it != pkg }).take(max)
+
+    /**
+     * Hedef olarak önerilebilir mi? Ana ekran, son uygulamalar, klavye, ayarlar, kurulum aracı,
+     * sistem arayüzü ve VOCD / VOC2'nin kendisi önerilmez.
+     */
+    @JvmStatic
+    fun isCandidate(pkg: String, ownPkg: String, imePkg: String?): Boolean {
+        if (pkg.isEmpty() || pkg == ownPkg || pkg == imePkg) return false
+        if (pkg == "android" || pkg == "com.android.systemui" || pkg.startsWith("com.volkan.")) return false
+        if (GuardEngine.isGuarded(pkg) || GuardEngine.isInstaller(pkg)) return false // ayarlar, ana ekran
+        val p = pkg.lowercase()
+        return !p.contains("inputmethod") && !p.contains("keyboard") && !p.contains("recents")
+    }
+}

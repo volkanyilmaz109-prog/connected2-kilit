@@ -1,0 +1,144 @@
+package com.volkan.c2mblocker.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.volkan.c2mblocker.BrowserApps
+import com.volkan.c2mblocker.SiteBlocklist
+import com.volkan.core.ui.ActionRow
+import com.volkan.core.ui.DashboardScaffold
+import com.volkan.core.ui.EventLogCard
+import com.volkan.core.ui.IconBadge
+import com.volkan.core.ui.RowDivider
+import com.volkan.core.ui.SectionCard
+import com.volkan.core.ui.SectionTitle
+import com.volkan.core.ui.SettingsTab
+import com.volkan.core.ui.TabSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val TABS = listOf(
+    TabSpec("Siteler", Icons.Rounded.Public),
+    TabSpec("Ayarlar", Icons.Rounded.Settings),
+)
+
+/** VOCD paneli: site engeli, Özel DNS, tanılama ve ortak ayarlar. Engelli site listesi ayrı ekran. */
+@Composable
+fun VocdPanel(onLock: () -> Unit) {
+    var sitesOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = sitesOpen) { sitesOpen = false }
+    AnimatedContent(
+        targetState = sitesOpen,
+        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(140)) },
+        label = "sites",
+    ) { open ->
+        if (open) {
+            SitesScreen(onBack = { sitesOpen = false })
+        } else {
+            DashboardScaffold(TABS, onLock) { tab, state ->
+                when (tab) {
+                    0 -> SitesTab(tick = state.tick, serviceOn = state.serviceOn, onOpenSites = { sitesOpen = true })
+                    else -> SettingsTab(state) { EventLogCard(state.tick) }
+                }
+            }
+        }
+    }
+}
+
+/** Site engelleme: tarayıcı kontrolü, engelli liste ve sistem genelinde DNS filtresi. */
+@Composable
+private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
+    val ctx = LocalContext.current
+    // Dosya, ağ ve paket sorguları arayüz iş parçacığında yapılmaz.
+    val loadedCount by produceState(SiteBlocklist.cachedSize(), SiteJobs.generation) {
+        value = withContext(Dispatchers.IO) { SiteBlocklist.all(ctx).size }
+    }
+    val siteCount = loadedCount ?: 0
+    val siteBlocks = remember(tick) { SiteBlocklist.blockCount(ctx) }
+    var sitesOn by remember { mutableStateOf(SiteBlocklist.isEnabled(ctx)) }
+    val net by rememberNetState()
+    val dnsOn = net?.privateDnsHost != null
+    val browserCount by produceState<Int?>(null) {
+        value = withContext(Dispatchers.IO) { BrowserApps.packages(ctx).size }
+    }
+
+    SitesHero(
+        siteCount = siteCount,
+        blockCount = siteBlocks,
+        // Liste daha yüklenmediyse "boş" deme.
+        browser = browserBlockState(serviceOn, sitesOn, loadedCount ?: 1),
+        dnsOn = dnsOn,
+    )
+
+    SectionTitle("Tarayıcı")
+    SectionCard {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = sitesOn,
+                    onValueChange = { sitesOn = it; SiteBlocklist.setEnabled(ctx, it) },
+                    role = Role.Switch,
+                )
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconBadge(Icons.Rounded.Language, MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Tarayıcılarda engelle", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Listedeki siteler telefondaki tüm tarayıcılarda açılmaz, VPN açıkken de. " +
+                        "Bulunan tarayıcı: ${browserCount ?: "…"}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = sitesOn, onCheckedChange = null)
+        }
+        RowDivider()
+        ActionRow(
+            Icons.Rounded.Public,
+            "Engelli siteler",
+            "%,d site · %,d kez engellendi".format(siteCount, siteBlocks),
+            onClick = onOpenSites,
+        )
+    }
+
+    SectionTitle("Tüm uygulamalarda filtre")
+    PrivateDnsCard(net)
+
+    SectionTitle("Tanılama")
+    SiteDiagCard(tick)
+}
+
