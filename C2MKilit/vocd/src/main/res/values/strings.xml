@@ -7,7 +7,8 @@
     <string name="guard_marker" tools:ignore="UnusedResources">Tarayıcılarda engellediğin siteleri</string>
     <!-- Engel katmanı (servis çizer) -->
     <string name="site_block_title">Bu site engelli</string>
-    <string name="site_block_message">Bu siteyi kendin engelledin. Dürtü birkaç dakikada geçer; derin bir nefes al.</string>
+    <string name="app_block_title">Bu uygulama engelli</string>
+    <string name="site_block_message">Bunu kendin engelledin. Dürtü birkaç dakikada geçer; derin bir nefes al.</string>
     <string name="site_block_back">Geri dön</string>
     <string name="site_block_home">Ana ekrana git</string>
 </resources>

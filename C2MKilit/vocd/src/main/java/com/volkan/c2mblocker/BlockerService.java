@@ -101,11 +101,24 @@ public class BlockerService extends AccessibilityService {
 
     private String lastBlockedHost;
     private long lastSiteBlockAt;
+    /** Adres çubuğundan okunan son alan adı (arama motoru sayfası mı diye). */
+    private String lastUrlHost;
+    /** Arama sayfası taraması: tarayıcı başına en sık bu aralıkla, en fazla bu kadar anahtar kelime. */
+    private static final long SEARCH_SCAN_MS = 700;
+    private static final int SEARCH_KEYWORDS = 30;
+    private String lastSearchPkg;
+    private long lastSearchAt;
+    private String lastSearchHit;
+    /** Adres çubuğu olmayan, arama kutusu ve sonuçları denetlenen uygulamalar. */
+    private static final java.util.Set<String> SEARCH_APPS =
+            java.util.Collections.singleton("com.google.android.googlequicksearchbox");
     /** Genel ağaç taraması (bilinen adres çubuğu yokken) tarayıcı başına en sık bu aralıkla. */
     private static final long GENERIC_SCAN_MS = 400;
     /** Engelli site açıkken tarayıcının üstünü kaplayan tam ekran katman. */
     private View siteBlockView;
-    private TextView siteBlockHostView;
+    private TextView siteBlockTitleView;
+    /** Katman bir uygulama engeli için mi (site değil). */
+    private boolean siteBlockIsApp;
     private String siteBlockHost;
     /** Katmanı tetikleyen tarayıcı ve şu an öndeki uygulama (pencere değişim olaylarından). */
     private String siteBlockPkg;
@@ -286,6 +299,15 @@ public class BlockerService extends AccessibilityService {
         browserSeen = false;
         siteEvaluated = false;
         siteHit = false;
+        // Uygulama engeli (Faz 5.3): site anahtarından bağımsız.
+        String fg = foregroundPkg;
+        if (fg != null && AppBlocklist.contains(this, fg)) {
+            blockApp(fg);
+            return;
+        }
+        if (siteBlockIsApp) {
+            hideSiteBlock(); // engelli uygulamadan çıkıldı
+        }
         if (!sites) {
             updateSiteBlock(false);
             return;
@@ -332,7 +354,7 @@ public class BlockerService extends AccessibilityService {
     }
 
     private boolean isBrowser(String pkg) {
-        return BROWSERS.containsKey(pkg) || BrowserApps.isBrowser(this, pkg);
+        return BROWSERS.containsKey(pkg) || SEARCH_APPS.contains(pkg) || BrowserApps.isBrowser(this, pkg);
     }
 
     // ---------------------------------------------------------------- site engelleme
@@ -340,16 +362,39 @@ public class BlockerService extends AccessibilityService {
     private void checkSite(AccessibilityNodeInfo root, CharSequence pkgCs) {
         if (pkgCs == null) return;
         String pkg = pkgCs.toString();
+        if (SEARCH_APPS.contains(pkg)) {
+            // Google uygulaması: adres çubuğu yok; arama kutusu ve sonuç metinleri denetlenir.
+            browserSeen = true;
+            siteEvaluated = true;
+            StringBuilder dbg = new StringBuilder(pkg);
+            String kw = scanSearchPage(root, pkg, dbg);
+            if (kw != null) {
+                recordSiteDebug(dbg.append("\n→ engellendi: anahtar kelime"));
+                blockSite(root, pkg, kw);
+            } else {
+                recordSiteDebug(dbg.append("\n→ eşleşme yok"));
+            }
+            return;
+        }
         String[] ids = BROWSERS.get(pkg);
         if (ids == null && !BrowserApps.isBrowser(this, pkg)) return;
         browserSeen = true;
+        lastUrlHost = null;
         StringBuilder dbg = new StringBuilder(pkg);
+        boolean focusedSeen = false;
         if (ids != null) {
             int found = 0;
             for (String id : ids) {
                 List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id);
                 if (nodes == null) continue;
                 for (AccessibilityNodeInfo n : nodes) {
+                    if (n.isFocused()) {
+                        // Kullanıcı adres çubuğuna yazıyor: yalnızca bu düğüm atlanır, sayfa
+                        // denetlenmeye devam eder (Faz 5.4).
+                        focusedSeen = true;
+                        dbg.append("\n").append(id).append(": (yazılıyor, atlandı)");
+                        continue;
+                    }
                     found++;
                     siteEvaluated = true;
                     String host = blockedHostIn(n, dbg, id);
@@ -362,20 +407,31 @@ public class BlockerService extends AccessibilityService {
             }
             if (found > 0) {
                 // Bilinen adres çubuğu bulundu ve değerlendirildi: genel ağaç taramasına gerek yok.
+                // Arama motoru sayfasıysa sorgu ve sonuç metni de denetlenir.
+                if (SiteBlocklist.isSearchHost(lastUrlHost)) {
+                    String kw = scanSearchPage(root, pkg, dbg);
+                    if (kw != null) {
+                        recordSiteDebug(dbg.append("\n→ engellendi: aramada anahtar kelime"));
+                        blockSite(root, pkg, kw);
+                        return;
+                    }
+                }
                 recordSiteDebug(dbg.append("\n→ listede eşleşme yok"));
                 return;
             }
-            dbg.append("\nBilinen adres çubuğu (").append(String.join(", ", ids)).append(") yok");
+            if (!focusedSeen) dbg.append("\nBilinen adres çubuğu (").append(String.join(", ", ids)).append(") yok");
         }
         // Bilinen kimlikler tutmadıysa (tarayıcı güncellenmiş, ya da listede olmayan bir tarayıcı)
-        // adres çubuğuna benzeyen tüm alanlara bak. Ağaç taraması pahalı (en fazla 2500 düğüm,
-        // tarayıcının arayüz iş parçacığında); tarayıcı başına seyrek yap.
+        // ya da adres çubuğu odaktaysa adres çubuğuna benzeyen tüm alanlara bak (odaktaki atlanır).
+        // Ağaç taraması pahalı (en fazla 2500 düğüm, tarayıcının arayüz iş parçacığında); seyrek yap.
         long now = SystemClock.uptimeMillis();
         if (pkg.equals(lastScanPkg) && now - lastScanAt < GENERIC_SCAN_MS) return;
         lastScanPkg = pkg;
         lastScanAt = now;
-        siteEvaluated = true;
+        // Odak varken engel katmanı kalksın diye "okundu" sayma: kullanıcı yazarken kaldırma.
+        if (!focusedSeen) siteEvaluated = true;
         String host = scanForBlockedHost(root, dbg);
+        if (host == null && SiteBlocklist.isSearchHost(lastUrlHost)) host = scanSearchPage(root, pkg, dbg);
         if (host != null) {
             recordSiteDebug(dbg.append("\n→ engellendi: ").append(EventLog.INSTANCE.maskHost(host)));
             blockSite(root, pkg, host);
@@ -385,34 +441,63 @@ public class BlockerService extends AccessibilityService {
     }
 
     /**
-     * Görünümün metni (ya da açıklaması) listedeki bir siteyse alan adını döndürür.
-     * Tanılama için ne okunduğunu dbg'ye yazar. Tanılama kartı da olay günlüğü gibi adresi
-     * açık yazmaz (bir hatırlatıcıya dönüşmesin): yalnızca yapısal bilgi ve maskeli metin.
+     * Görünümün metni (ya da açıklaması) listedeki bir siteyse ya da adresin yolunda / sorgusunda
+     * bir anahtar kelime varsa eşleşen girişi döndürür. Tanılama için ne okunduğunu dbg'ye yazar;
+     * tanılama kartı da olay günlüğü gibi adresi açık yazmaz (hatırlatıcı olmasın).
      */
     private String blockedHostIn(AccessibilityNodeInfo n, StringBuilder dbg, String label) {
         CharSequence[] texts = {n.getText(), n.getContentDescription()};
-        boolean focused = n.isFocused();
+        if (n.isFocused()) {
+            dbg.append("\n").append(label).append(": (yazılıyor, atlandı)");
+            return null; // yalnızca bu düğüm; çağıran taramaya devam eder
+        }
         for (CharSequence text : texts) {
             if (text == null || text.length() == 0) continue;
             String raw = text.toString();
             String host = SiteBlocklist.hostOf(raw);
             dbg.append("\n").append(label).append(": \"").append(EventLog.INSTANCE.mask(raw)).append("\"");
-            if (focused) {
-                dbg.append(" (yazılıyor, atlandı)");
-                return null; // kullanıcı adres çubuğuna yazıyor; sayfa açılınca yakalarız
-            }
             if (host == null) {
                 dbg.append(" → site değil");
                 continue;
             }
+            lastUrlHost = host;
             if (!SiteBlocklist.isLoaded()) {
                 // Liste arka planda yükleniyor; bitince servis yeniden tarar (onServiceConnected).
                 SiteBlocklist.matchIfLoaded(this, host);
                 dbg.append(" → liste yükleniyor");
                 continue;
             }
-            if (SiteBlocklist.matchIfLoaded(this, host) != null) return host;
+            String hit = SiteBlocklist.matchUrlIfLoaded(this, raw);
+            if (hit != null) return hit;
             dbg.append(" → site (").append(EventLog.INSTANCE.maskHost(host)).append("), listede yok");
+        }
+        return null;
+    }
+
+    /**
+     * Arama sonuç sayfası ya da Google uygulaması: anahtar kelimeler sayfada (arama kutusu,
+     * sonuç başlıkları) bir sözcüğün başında geçiyor mu. Her anahtar kelime için bir sorgu;
+     * en fazla SEARCH_KEYWORDS tanesi ve aynı tarayıcıda en sık SEARCH_SCAN_MS'de bir.
+     */
+    private String scanSearchPage(AccessibilityNodeInfo root, String pkg, StringBuilder dbg) {
+        long now = SystemClock.uptimeMillis();
+        if (pkg.equals(lastSearchPkg) && now - lastSearchAt < SEARCH_SCAN_MS) return lastSearchHit;
+        lastSearchPkg = pkg;
+        lastSearchAt = now;
+        lastSearchHit = null;
+        List<String> words = SiteBlocklist.keywordsIfLoaded(SEARCH_KEYWORDS);
+        dbg.append("\narama sayfası: ").append(words.size()).append(" anahtar kelime denetlendi");
+        for (String w : words) {
+            List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(w);
+            if (found == null) continue;
+            for (AccessibilityNodeInfo n : found) {
+                if (!n.isVisibleToUser()) continue;
+                if (SiteBlocklist.matchTextIfLoaded(n.getText()) != null
+                        || SiteBlocklist.matchTextIfLoaded(n.getContentDescription()) != null) {
+                    lastSearchHit = w;
+                    return w;
+                }
+            }
         }
         return null;
     }
@@ -461,6 +546,7 @@ public class BlockerService extends AccessibilityService {
         boolean fresh = siteBlockView == null || !host.equals(siteBlockHost);
         if (fresh) siteBlockShownAt = SystemClock.uptimeMillis();
         siteBlockPkg = pkg;
+        siteBlockIsApp = false;
         foregroundPkg = pkg;
         showSiteBlock(host);
 
@@ -526,6 +612,7 @@ public class BlockerService extends AccessibilityService {
         if (ime != null && ime.startsWith(pkg + "/")) return;
         foregroundPkg = pkg;
         if (siteBlockView != null && siteBlockPkg != null && !pkg.equals(siteBlockPkg)) scheduleRefresh(0);
+        else if (AppBlocklist.contains(this, pkg)) scheduleRefresh(0);
     }
 
     /** Varsayılan klavye; her pencere değişiminde ayar sağlayıcısına gidilmesin diye 5 sn önbellek. */
@@ -543,6 +630,19 @@ public class BlockerService extends AccessibilityService {
         return cachedIme;
     }
 
+    /** Engelli uygulama öndeyken: tüm uygulamayı kaplayan katman. */
+    private void blockApp(String pkg) {
+        siteHit = true;
+        boolean fresh = siteBlockView == null || !siteBlockIsApp || !pkg.equals(siteBlockPkg);
+        if (fresh) {
+            siteBlockShownAt = SystemClock.uptimeMillis();
+            EventLog.INSTANCE.log(this, EventLog.SITE, pkg, guard.classOf(pkg), "engelli uygulama", null, "tam ekran katman");
+        }
+        siteBlockPkg = pkg;
+        siteBlockIsApp = true;
+        showSiteBlock(null);
+    }
+
     private void showSiteBlock(String host) {
         if (wm == null) return;
         siteBlockHost = host;
@@ -551,7 +651,8 @@ public class BlockerService extends AccessibilityService {
                 siteBlockView = createSiteBlockView();
                 wm.addView(siteBlockView, siteBlockParams());
             }
-            siteBlockHostView.setText(host);
+            // Alan adı gösterilmez: kısa ve nötr bir mesaj yeterli (Faz 5.7).
+            siteBlockTitleView.setText(siteBlockIsApp ? R.string.app_block_title : R.string.site_block_title);
         } catch (RuntimeException e) {
             siteBlockView = null;
         }
@@ -571,6 +672,7 @@ public class BlockerService extends AccessibilityService {
         siteBlockView = null;
         siteBlockHost = null;
         siteBlockPkg = null;
+        siteBlockIsApp = false;
     }
 
     /**
@@ -597,6 +699,7 @@ public class BlockerService extends AccessibilityService {
         col.addView(icon, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
         TextView title = new TextView(ui);
+        siteBlockTitleView = title;
         title.setText(R.string.site_block_title);
         title.setTextColor(ui.getColor(com.volkan.core.R.color.overlay_on_bg));
         title.setTextSize(26);
@@ -607,15 +710,6 @@ public class BlockerService extends AccessibilityService {
         tl.topMargin = dp(20);
         col.addView(title, tl);
 
-        siteBlockHostView = new TextView(ui);
-        siteBlockHostView.setTextColor(ui.getColor(com.volkan.core.R.color.overlay_muted));
-        siteBlockHostView.setTextSize(16);
-        siteBlockHostView.setTypeface(Typeface.MONOSPACE);
-        siteBlockHostView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hl.topMargin = dp(10);
-        col.addView(siteBlockHostView, hl);
 
         TextView msg = new TextView(ui);
         msg.setText(R.string.site_block_message);

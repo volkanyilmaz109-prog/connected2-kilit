@@ -180,6 +180,8 @@ object SiteBlocklist {
     }
 
     internal fun matchIn(set: Set<String>, host: String): String? {
+        // Test adresi her zaman engelli: engelin çalıştığını görmek için gerçek bir site açmaya gerek yok.
+        if (host == TEST_HOST || host.endsWith(".$TEST_HOST")) return TEST_HOST
         if (set.isEmpty()) return null
         var h = host
         while (h.contains('.')) {
@@ -193,6 +195,84 @@ object SiteBlocklist {
 
     /** En kısa anahtar kelime; daha kısası çok fazla siteyi yanlışlıkla kapatır. */
     const val MIN_KEYWORD = 4
+
+    /** "Engeli test et" düğmesinin açtığı, her zaman engelli zararsız adres. */
+    const val TEST_HOST = "vocd-test.example.org"
+    const val TEST_URL = "https://$TEST_HOST/"
+
+    /**
+     * Adres çubuğu metni: önce alan adı ([matchIn]), sonra anahtar kelimeler adresin geri
+     * kalanında (yol ve sorgu dahil, ör. google.com/search?q=…, reddit.com/r/…). Yol ve sorguda
+     * anahtar kelime bir sözcüğün başında olmalı ("porn" → "/porno", "q=porn+x" evet; "spornet" hayır).
+     */
+    @JvmStatic
+    fun matchUrlIfLoaded(ctx: Context, text: String): String? {
+        val set = cache
+        if (set == null) {
+            preload(ctx)
+            return null
+        }
+        return matchUrl(set, text)
+    }
+
+    internal fun matchUrl(set: Set<String>, text: String): String? {
+        val host = hostOf(text) ?: return null
+        matchIn(set, host)?.let { return it }
+        val rest = decode(text.trim().lowercase().substringAfter("://").substringAfter('/', ""))
+        if (rest.isEmpty()) return null
+        return keywordsOf(set).firstOrNull { containsWordStart(rest, it) }
+    }
+
+    /** Arama kutusu / sonuç sayfası metni: anahtar kelimelerden biri bir sözcüğün başında geçiyor mu. */
+    @JvmStatic
+    fun matchTextIfLoaded(text: CharSequence?): String? {
+        val set = cache ?: return null
+        if (text.isNullOrEmpty()) return null
+        val t = text.toString().lowercase()
+        return keywordsOf(set).firstOrNull { containsWordStart(t, it) }
+    }
+
+    /** Taranacak anahtar kelimeler (arama sayfalarında tek tek sorgulanır; en fazla [limit]). */
+    @JvmStatic
+    fun keywordsIfLoaded(limit: Int): List<String> = cache?.let { keywordsOf(it).take(limit) }.orEmpty()
+
+    internal fun containsWordStart(text: String, word: String): Boolean {
+        var i = text.indexOf(word)
+        while (i >= 0) {
+            if (i == 0 || !text[i - 1].isLetterOrDigit()) return true
+            i = text.indexOf(word, i + 1)
+        }
+        return false
+    }
+
+    private fun decode(s: String): String = try {
+        java.net.URLDecoder.decode(s.replace("+", " "), "UTF-8")
+    } catch (e: IllegalArgumentException) {
+        s
+    }
+
+    /** Arama motoru sonuç sayfası mı (sorgu metni sayfada da denetlenir). */
+    @JvmStatic
+    fun isSearchHost(host: String?): Boolean {
+        if (host == null) return false
+        return host.startsWith("google.") || host.contains(".google.") || host == "bing.com" ||
+            host.endsWith(".bing.com") || host.startsWith("yandex.") || host.contains(".yandex.") ||
+            host == "duckduckgo.com" || host.endsWith(".duckduckgo.com") || host.endsWith("search.yahoo.com")
+    }
+
+    /** Kullanıcı onayıyla eklenebilecek küçük varsayılan anahtar kelime listesi. */
+    val SUGGESTED_KEYWORDS = listOf(
+        "porn", "porno", "hentai", "nsfw", "onlyfans", "xvideo", "xhamster", "erotik", "nude",
+    )
+
+    private const val KEY_SHOW_COUNTERS = "show_counters"
+
+    /** Sayaçlar varsayılan gizli: kontrol hedefi olmasın. */
+    fun showCounters(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SHOW_COUNTERS, false)
+
+    fun setShowCounters(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_SHOW_COUNTERS, on).apply()
+    }
 
     @Volatile
     private var keywordCache: Pair<Set<String>, List<String>>? = null

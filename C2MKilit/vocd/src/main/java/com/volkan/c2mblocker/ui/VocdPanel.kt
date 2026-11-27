@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -36,6 +37,7 @@ import com.volkan.c2mblocker.BrowserApps
 import com.volkan.c2mblocker.SiteBlocklist
 import com.volkan.c2mblocker.VocdActions
 import com.volkan.core.Commitments
+import com.volkan.core.Sys
 import com.volkan.core.ui.requestRelax
 import com.volkan.core.ui.ActionRow
 import com.volkan.core.ui.DashboardScaffold
@@ -87,6 +89,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
     }
     val siteCount = loadedCount ?: 0
     val siteBlocks = remember(tick) { SiteBlocklist.blockCount(ctx) }
+    var showCounters by remember { mutableStateOf(SiteBlocklist.showCounters(ctx)) }
     var sitesOn by remember(tick) { mutableStateOf(SiteBlocklist.isEnabled(ctx)) }
     val net by rememberNetState()
     val dnsOn = net?.privateDnsHost != null
@@ -100,6 +103,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
         // Liste daha yüklenmediyse "boş" deme.
         browser = browserBlockState(serviceOn, sitesOn, loadedCount ?: 1),
         dnsOn = dnsOn,
+        showCounters = showCounters,
     )
 
     SectionTitle("Tarayıcı")
@@ -141,15 +145,49 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
         ActionRow(
             Icons.Rounded.Public,
             "Engelli siteler",
-            "%,d site · %,d kez engellendi".format(siteCount, siteBlocks),
+            if (showCounters) "%,d site · %,d kez engellendi".format(siteCount, siteBlocks) else "Listeyi düzenle",
             onClick = onOpenSites,
         )
+        RowDivider()
+        // Engelin çalıştığını görmek için gerçek bir siteyi açmaya hiç gerek yok (Faz 5.5).
+        ActionRow(
+            Icons.Rounded.VerifiedUser,
+            "Engeli test et",
+            "Her zaman engelli zararsız bir test adresi açılır; engel ekranı çıkmalı",
+            onClick = { Sys.openUrl(ctx, SiteBlocklist.TEST_URL) },
+        )
     }
+
+    SectionTitle("Uygulama engelle")
+    AppBlockCard(tick)
 
     SectionTitle("Tüm uygulamalarda filtre")
     PrivateDnsCard(net)
 
     SectionTitle("Tanılama")
     SiteDiagCard(tick)
+    SectionCard {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = showCounters,
+                    onValueChange = { showCounters = it; SiteBlocklist.setShowCounters(ctx, it) },
+                    role = Role.Switch,
+                )
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Sayaçları göster", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Engelli site ve engelleme sayıları. Varsayılan olarak gizli.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = showCounters, onCheckedChange = null)
+        }
+    }
 }
 

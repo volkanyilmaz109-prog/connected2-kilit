@@ -9,6 +9,7 @@ object VocdActions {
     const val SITES_OFF = "sites_off"
     const val SITE_REMOVE = "site_remove"
     const val SITES_CLEAR = "sites_clear"
+    const val APP_UNBLOCK = "app_unblock"
 
     /** Bekleyen isteklerde site adı açık yazılmaz (hatırlatıcı olmasın). */
     fun removeLabel(domain: String) =
@@ -19,5 +20,6 @@ object VocdActions {
         // Dosya yazımı arka planda (SiteJobs), liste ekranı kendiliğinden yenilenir.
         Commitments.register(SITE_REMOVE) { ctx, arg -> SiteJobs.remove(ctx, arg) }
         Commitments.register(SITES_CLEAR) { ctx, _ -> SiteJobs.clear(ctx) }
+        Commitments.register(APP_UNBLOCK) { ctx, arg -> AppBlocklist.remove(ctx, arg) }
     }
 }

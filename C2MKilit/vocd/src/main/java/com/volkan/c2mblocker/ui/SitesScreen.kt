@@ -66,7 +66,7 @@ import com.volkan.core.Sys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class SitesDialog { None, Paste, Download, ClearAll }
+private enum class SitesDialog { None, Paste, Download, ClearAll, Suggested }
 
 /** Bundan uzun yapıştırma metni alanda gösterilmez, yalnızca satır sayısı yazılır. */
 private const val PASTE_FIELD_LIMIT = 100_000
@@ -180,6 +180,10 @@ fun SitesScreen(onBack: () -> Unit) {
                 RowDivider()
                 ActionRow(Icons.Rounded.CloudDownload, "İnternetten liste indir", "Hazır listeler veya kendi bağlantın") {
                     dialog = SitesDialog.Download
+                }
+                RowDivider()
+                ActionRow(Icons.Rounded.Search, "Önerilen anahtar kelimeler", "Adreste ve aramalarda geçerse engellenir") {
+                    dialog = SitesDialog.Suggested
                 }
                 AnimatedVisibility(visible = busy != null) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -322,6 +326,25 @@ fun SitesScreen(onBack: () -> Unit) {
                     requestRelax(ctx, VocdActions.SITES_CLEAR, "", "Tüm siteleri sil")
                     dialog = SitesDialog.None
                 }) { Text("Sil", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { dialog = SitesDialog.None }) { Text("Vazgeç") } },
+        )
+        SitesDialog.Suggested -> AlertDialog(
+            onDismissRequest = { dialog = SitesDialog.None },
+            icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            title = { Text("Önerilen anahtar kelimeler") },
+            text = {
+                Text(
+                    "Bu kelimeler adresin herhangi bir yerinde, arama sorgularında ve arama sonuçlarında bir " +
+                        "sözcüğün başında geçerse sayfa kapanır:\n\n" + SiteBlocklist.SUGGESTED_KEYWORDS.joinToString(", ") +
+                        "\n\nSonra listeden tek tek silebilirsin (silmek bekleme süresinden sonra yürürlüğe girer).",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    dialog = SitesDialog.None
+                    importSites("Ekleniyor…") { SiteBlocklist.SUGGESTED_KEYWORDS }
+                }) { Text("Ekle") }
             },
             dismissButton = { TextButton(onClick = { dialog = SitesDialog.None }) { Text("Vazgeç") } },
         )

@@ -130,4 +130,46 @@ class SiteBlocklistTest {
         assertNull(SiteBlocklist.singleProblem("example.com"))
         assertNull(SiteBlocklist.singleProblem("two words"))
     }
+
+    @Test
+    fun keywordsAreCheckedInPathAndQuery() {
+        val set = setOf("porn", "ornek.com")
+        assertEquals("porn", SiteBlocklist.matchUrl(set, "https://www.google.com/search?q=porn+video"))
+        assertEquals("porn", SiteBlocklist.matchUrl(set, "google.com/search?q=free%20pornos"))
+        assertEquals("porn", SiteBlocklist.matchUrl(set, "reddit.com/r/porn"))
+        assertEquals("porn", SiteBlocklist.matchUrl(set, "x.com/search?q=Porno"))
+        // Sözcüğün başında değilse eşleşmez: kısa sözcüklerin yanlış eşleşmesine karşı.
+        assertNull(SiteBlocklist.matchUrl(set, "example.com/sporno-club"))
+        assertNull(SiteBlocklist.matchUrl(set, "example.com/a/b?q=hello"))
+        assertEquals("ornek.com", SiteBlocklist.matchUrl(set, "https://m.ornek.com/x"))
+        assertNull(SiteBlocklist.matchUrl(set, "not a url"))
+    }
+
+    @Test
+    fun testHostIsAlwaysBlocked() {
+        assertEquals(SiteBlocklist.TEST_HOST, SiteBlocklist.matchIn(emptySet(), "vocd-test.example.org"))
+        assertEquals(SiteBlocklist.TEST_HOST, SiteBlocklist.matchUrl(emptySet(), SiteBlocklist.TEST_URL))
+        assertNull(SiteBlocklist.matchIn(emptySet(), "example.org"))
+    }
+
+    @Test
+    fun searchHostsAreRecognised() {
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("google.com"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("google.com.tr"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("images.google.com"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("bing.com"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("yandex.com.tr"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isSearchHost("duckduckgo.com"))
+        org.junit.Assert.assertFalse(SiteBlocklist.isSearchHost("notgoogle.com"))
+        org.junit.Assert.assertFalse(SiteBlocklist.isSearchHost(null))
+    }
+
+    @Test
+    fun wordStartRule() {
+        org.junit.Assert.assertTrue(SiteBlocklist.containsWordStart("free porn video", "porn"))
+        org.junit.Assert.assertTrue(SiteBlocklist.containsWordStart("porno", "porn"))
+        org.junit.Assert.assertTrue(SiteBlocklist.containsWordStart("sporn porn", "porn"))
+        org.junit.Assert.assertFalse(SiteBlocklist.containsWordStart("sporno", "porn"))
+        org.junit.Assert.assertTrue(SiteBlocklist.SUGGESTED_KEYWORDS.all { it.length >= SiteBlocklist.MIN_KEYWORD })
+    }
 }

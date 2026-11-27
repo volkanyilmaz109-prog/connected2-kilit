@@ -54,7 +54,7 @@ internal fun browserBlockState(serviceOn: Boolean, switchOn: Boolean, siteCount:
 }
 
 @Composable
-internal fun SitesHero(siteCount: Int, blockCount: Int, browser: BrowserBlock, dnsOn: Boolean) {
+internal fun SitesHero(siteCount: Int, blockCount: Int, browser: BrowserBlock, dnsOn: Boolean, showCounters: Boolean) {
     // Servis kapalıyken tarayıcı engeli hiç çalışmaz: kart kırmızı olur ve nedenini yazar.
     val ok = browser != BrowserBlock.ServiceOff && (browser == BrowserBlock.Active || dnsOn)
     HeroCard(if (ok) Brand.active else Brand.alert) {
@@ -70,9 +70,12 @@ internal fun SitesHero(siteCount: Int, blockCount: Int, browser: BrowserBlock, d
             )
             else -> Unit
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-            HeroStat("%,d".format(siteCount), "engelli site")
-            HeroStat("%,d".format(blockCount), "kez engellendi")
+        // Sayaçlar varsayılan gizli: bakma isteği doğurmasın, kontrol hedefi olmasın.
+        if (showCounters) {
+            Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                HeroStat("%,d".format(siteCount), "engelli site")
+                HeroStat("%,d".format(blockCount), "kez engellendi")
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HeroPill(
