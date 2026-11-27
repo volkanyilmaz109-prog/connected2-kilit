@@ -47,7 +47,6 @@ object C2Recorder {
     private val PRIVATE_ID = Regex("message|msg|bubble|conversation|chat_?text|typing|input|reply|comment", RegexOption.IGNORE_CASE)
 
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "vocd-rec").apply { isDaemon = true } }
-    private var button: View? = null
 
     fun file(ctx: Context): File = File(File(ctx.applicationContext.filesDir, "logs").apply { mkdirs() }, FILE)
 
@@ -209,9 +208,12 @@ object C2Recorder {
 
     // ------------------------------------------------------------ "Kaydet" düğmesi
 
-    /** C2 öndeyken sağ kenarda küçük "Kaydet / Bitti" düğmesi. */
-    fun showButton(service: AccessibilityService, wm: WindowManager, onSave: () -> Unit) {
-        if (button != null) return
+    /**
+     * C2 öndeyken sağ kenarda küçük "Kaydet / Bitti" düğmesi. Eklenen görünümü döndürür; onu
+     * servis tutar ve servis kapanınca bırakır (görünüm statik bir nesnede yaşamasın).
+     * "Bitti"ye basılınca kaydedici kapanır ve [onDone] çağrılır (servis düğmeyi kaldırır).
+     */
+    fun showButton(service: AccessibilityService, wm: WindowManager, onSave: () -> Unit, onDone: () -> Unit): View? {
         val ctx: Context = service
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = Math.round(v * density)
@@ -240,7 +242,7 @@ object C2Recorder {
         })
         row.addView(pill("Bitti", Color.WHITE) {
             armed = false
-            hideButton(wm)
+            onDone()
             Toast.makeText(ctx, "Kaydedici kapandı. Dosyayı VOCD → Ayarlar → Tanılama'dan paylaş.", Toast.LENGTH_LONG).show()
         })
 
@@ -255,19 +257,18 @@ object C2Recorder {
             y = ctx.resources.displayMetrics.heightPixels * 2 / 5
             windowAnimations = 0
         }
-        try {
+        return try {
             wm.addView(row, lp)
-            button = row
+            row
         } catch (e: RuntimeException) {
-            button = null
+            null
         }
     }
 
-    fun hideButton(wm: WindowManager?) {
-        val v = button ?: return
-        button = null
+    fun hideButton(wm: WindowManager?, button: View?) {
+        if (button == null) return
         try {
-            wm?.removeView(v)
+            wm?.removeView(button)
         } catch (ignored: RuntimeException) {
         }
     }

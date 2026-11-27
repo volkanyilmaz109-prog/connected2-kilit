@@ -3,8 +3,13 @@ package com.volkan.c2mblocker
 import android.content.Context
 import android.net.Uri
 import androidx.core.util.AtomicFile
+import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -211,6 +216,17 @@ object SiteBlocklist {
         return if (ok) listOf(word) else emptyList()
     }
 
+    /**
+     * Elle tek girişte, giriş neden eklenemedi? Eklenebiliyorsa ya da özel bir neden yoksa null.
+     * "abc" gibi kısa bir kelimede genel "geçerli site yok" yerine bunu söyle.
+     */
+    fun singleProblem(text: String): String? {
+        if (parseSingle(text).isNotEmpty()) return null
+        val word = text.trim().lowercase().removePrefix("www.")
+        val looksLikeWord = word.isNotEmpty() && word.all { it.isLetterOrDigit() || it == '-' }
+        return if (looksLikeWord && word.length < MIN_KEYWORD) "Kelime en az $MIN_KEYWORD harf olmalı" else null
+    }
+
     /** Adres çubuğu metninden ya da bir URL'den alan adını çıkarır; site değilse null. */
     @JvmStatic
     fun hostOf(text: String): String? {
@@ -238,9 +254,12 @@ object SiteBlocklist {
      * - adblock: "||ornek.com^"
      * "#" sonrası ve "!" ile başlayan satırlar yorum sayılır.
      */
-    fun parse(text: String): List<String> {
+    fun parse(text: String): List<String> = parseLines(text.lineSequence())
+
+    /** [parse]'ın satır satır sürümü: dosyanın tamamı belleğe alınmadan ayrıştırılır. */
+    fun parseLines(lines: Sequence<String>): List<String> {
         val out = LinkedHashSet<String>()
-        text.lineSequence().forEach { raw ->
+        lines.forEach { raw ->
             var line = raw.trim()
             if (line.isEmpty() || line.startsWith("!") || line.startsWith("[")) return@forEach
             line = line.substringBefore('#').trim()
@@ -256,37 +275,56 @@ object SiteBlocklist {
         s.all { it.isDigit() || it == '.' } && s.count { it == '.' } == 3 ||
             s.contains(':') && s.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }
 
-    /** Arka plan thread'inde çağır (dosya okur). */
-    fun readUri(ctx: Context, uri: Uri): String {
+    /** Arka plan thread'inde çağır: dosyayı okuyup ayrıştırır. */
+    fun readUri(ctx: Context, uri: Uri): List<String> {
         val input = ctx.contentResolver.openInputStream(uri) ?: error("Dosya açılamadı")
-        return input.use { readLimited(it) }
+        return input.use { parseStream(it) }
     }
 
-    /** Arka plan thread'inde çağır (ağdan indirir). */
-    fun download(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    /** Yalnızca https: liste yolda değiştirilemesin. */
+    fun isAllowedUrl(url: String): Boolean = url.trim().startsWith("https://", ignoreCase = true)
+
+    /** Arka plan thread'inde çağır: ağdan indirip ayrıştırır. */
+    fun download(url: String): List<String> {
+        require(isAllowedUrl(url)) { "Yalnızca https:// bağlantıları kabul edilir" }
+        val conn = URL(url.trim()).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
-        conn.instanceFollowRedirects = true
+        conn.instanceFollowRedirects = true // Android https'ten http'ye yönlendirmeyi izlemez
         try {
             if (conn.responseCode !in 200..299) error("Sunucu ${conn.responseCode} döndürdü")
-            return conn.inputStream.use { readLimited(it) }
+            return conn.inputStream.use { parseStream(it) }
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun readLimited(input: java.io.InputStream): String {
-        val bytes = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(64 * 1024)
-        var total = 0L
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > MAX_IMPORT_BYTES) error("Dosya çok büyük (en fazla 32 MB)")
-            bytes.write(buf, 0, n)
+    /**
+     * Akışı satır satır ayrıştırır; dosyanın tamamı (32 MB bayt + UTF-16 kopyası) bellekte
+     * tutulmaz. [maxBytes] aşılırsa hata verir.
+     */
+    internal fun parseStream(input: InputStream, maxBytes: Long = MAX_IMPORT_BYTES): List<String> {
+        val limited = LimitedInputStream(input, maxBytes)
+        return BufferedReader(InputStreamReader(limited, Charsets.UTF_8)).useLines { parseLines(it) }
+    }
+
+    private class LimitedInputStream(input: InputStream, private val max: Long) : FilterInputStream(input) {
+        private var total = 0L
+
+        private fun count(n: Int): Int {
+            if (n > 0) {
+                total += n
+                if (total > max) throw IOException("Dosya çok büyük (en fazla ${max / (1024 * 1024)} MB)")
+            }
+            return n
         }
-        return bytes.toString(Charsets.UTF_8.name())
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) count(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int = count(super.read(b, off, len))
     }
 }

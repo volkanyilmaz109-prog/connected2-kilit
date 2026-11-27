@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Servisin çizdiği engel katmanları: uygulamanın koyu temasının renkleri (ui/Theme.kt DarkColors). -->
+<resources>
+    <style name="Theme.C2MKilit.Overlay" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/overlay_primary</item>
+        <item name="android:colorAccent">@color/overlay_primary</item>
+        <item name="android:textColorPrimary">@color/overlay_on_bg</item>
+    </style>
+
+    <color name="overlay_bg">#FA0B1020</color>
+    <color name="overlay_on_bg">#FFE2E8F0</color>
+    <color name="overlay_muted">#FF9AA8BD</color>
+    <color name="overlay_primary">#FF8AB4FF</color>
+    <color name="overlay_on_primary">#FF0A2A66</color>
+    <color name="overlay_outline">#FF3A4660</color>
+    <color name="overlay_error">#FFF87171</color>
+</resources>

@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,8 +82,7 @@ fun SitesScreen(onBack: () -> Unit) {
     val shown = remember(sites, q) { if (q.isEmpty()) sites else sites.filter { it.contains(q) } }
 
     /** Sonuç ekran dönse ya da panel kilitlense de kaybolmaz (SiteJobs). */
-    fun importSites(label: String, single: Boolean = false, load: () -> String) =
-        SiteJobs.import(ctx, label, single, load)
+    fun importSites(label: String, parse: () -> List<String>) = SiteJobs.import(ctx, label, parse)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importSites("Dosya okunuyor…") { SiteBlocklist.readUri(ctx, uri) }
@@ -91,8 +91,12 @@ fun SitesScreen(onBack: () -> Unit) {
     fun addSingle() {
         if (single.isBlank()) return
         val text = single
+        SiteBlocklist.singleProblem(text)?.let {
+            Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show()
+            return
+        }
         single = ""
-        importSites("Ekleniyor…", single = true) { text }
+        importSites("Ekleniyor…") { SiteBlocklist.parseSingle(text) }
     }
 
     LazyColumn(
@@ -251,6 +255,20 @@ fun SitesScreen(onBack: () -> Unit) {
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
+                        if ('.' !in domain) {
+                            // Noktasız giriş anahtar kelimedir: adresin herhangi bir yerinde geçerse engeller.
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text(
+                                    "kelime",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         IconButton(onClick = { SiteJobs.remove(ctx, domain) }) {
                             Icon(Icons.Rounded.Close, contentDescription = "$domain sitesini listeden çıkar")
                         }
@@ -264,7 +282,7 @@ fun SitesScreen(onBack: () -> Unit) {
     when (dialog) {
         SitesDialog.Paste -> PasteDialog(
             onDismiss = { dialog = SitesDialog.None },
-            onImport = { text -> dialog = SitesDialog.None; importSites("Liste işleniyor…") { text } },
+            onImport = { text -> dialog = SitesDialog.None; importSites("Liste işleniyor…") { SiteBlocklist.parse(text) } },
         )
         SitesDialog.Download -> DownloadDialog(
             onDismiss = { dialog = SitesDialog.None },
@@ -345,7 +363,7 @@ private fun PasteDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
 @Composable
 private fun DownloadDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
     var url by rememberSaveable { mutableStateOf("") }
-    val validUrl = url.trim().let { it.startsWith("https://") || it.startsWith("http://") }
+    val validUrl = SiteBlocklist.isAllowedUrl(url)
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
@@ -381,6 +399,11 @@ private fun DownloadDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
                     placeholder = { Text("https://…/hosts.txt") },
                     singleLine = true,
                     isError = url.isNotBlank() && !validUrl,
+                    supportingText = if (url.isNotBlank() && !validUrl) {
+                        { Text("Yalnızca https:// ile başlayan bağlantılar") }
+                    } else {
+                        null
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),

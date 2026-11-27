@@ -93,4 +93,41 @@ class SiteBlocklistTest {
         assertNull(SiteBlocklist.matchIn(set, "com"))
         assertNull(SiteBlocklist.matchIn(emptySet(), "example.com"))
     }
+
+    @Test
+    fun parseStream_matchesTextParsing() {
+        val text = "# yorum\n0.0.0.0 bad-one.com\n||ads.example.org^\nhttps://site-three.com/page\n"
+        val fromStream = SiteBlocklist.parseStream(text.byteInputStream(Charsets.UTF_8))
+        assertEquals(SiteBlocklist.parse(text), fromStream)
+    }
+
+    @Test
+    fun parseStream_rejectsTooLargeInput() {
+        val line = "0.0.0.0 a-long-enough-domain-name.example.com\n"
+        val big = line.repeat(100).toByteArray()
+        try {
+            SiteBlocklist.parseStream(big.inputStream(), maxBytes = 1024)
+            org.junit.Assert.fail("büyük dosya reddedilmeli")
+        } catch (e: java.io.IOException) {
+            org.junit.Assert.assertTrue(e.message!!.contains("çok büyük"))
+        }
+        // Sınırın altındaysa okunur.
+        assertEquals(1, SiteBlocklist.parseStream(line.byteInputStream(), maxBytes = 1024).size)
+    }
+
+    @Test
+    fun onlyHttpsListsAreAllowed() {
+        org.junit.Assert.assertTrue(SiteBlocklist.isAllowedUrl("https://example.com/hosts"))
+        org.junit.Assert.assertTrue(SiteBlocklist.isAllowedUrl("  HTTPS://example.com/hosts"))
+        org.junit.Assert.assertFalse(SiteBlocklist.isAllowedUrl("http://example.com/hosts"))
+        org.junit.Assert.assertFalse(SiteBlocklist.isAllowedUrl("ftp://example.com/hosts"))
+    }
+
+    @Test
+    fun singleProblem_explainsShortKeyword() {
+        assertEquals("Kelime en az 4 harf olmalı", SiteBlocklist.singleProblem("abc"))
+        assertNull(SiteBlocklist.singleProblem("abcd"))
+        assertNull(SiteBlocklist.singleProblem("example.com"))
+        assertNull(SiteBlocklist.singleProblem("two words"))
+    }
 }

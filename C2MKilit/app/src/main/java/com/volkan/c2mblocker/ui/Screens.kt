@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -423,6 +424,8 @@ private fun DashboardScreen(onLock: () -> Unit, onOpenSites: () -> Unit) {
     val serviceOn = remember(tick) { Sys.isServiceEnabled(ctx) }
     var strict by remember { mutableStateOf(Vault.isStrict(ctx)) }
     var tab by rememberSaveable { mutableStateOf(Tab.App) }
+    // Sekme başına bir kaydırma durumu, geçiş animasyonunun dışında: sekme değişince konum kalsın.
+    val scrolls = Tab.entries.associateWith { rememberScrollState() }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -443,12 +446,13 @@ private fun DashboardScreen(onLock: () -> Unit, onOpenSites: () -> Unit) {
             targetState = tab,
             transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
             label = "tab",
-            modifier = Modifier.padding(inner),
+            // Kenardan kenara düzende klavye içeriği kapatmasın (ör. hedef paket alanı).
+            modifier = Modifier.padding(inner).consumeWindowInsets(inner).imePadding(),
         ) { t ->
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrolls.getValue(t))
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

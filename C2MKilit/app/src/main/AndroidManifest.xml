@@ -42,15 +42,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Engelli site ekranı: ana uygulamadan ayrı görevde açılır, kilit ekranını tetiklemez -->
-        <activity
-            android:name=".BlockedActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:noHistory="true"
-            android:taskAffinity="com.volkan.c2mblocker.blocked" />
-
         <service
             android:name=".BlockerService"
             android:exported="true"

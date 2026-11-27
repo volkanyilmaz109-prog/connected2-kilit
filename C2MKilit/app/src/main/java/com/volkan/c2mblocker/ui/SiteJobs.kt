@@ -31,16 +31,18 @@ internal object SiteJobs {
     var generation by mutableIntStateOf(0)
         private set
 
-    /** Metni arka planda ayrıştırıp listeye ekler; [load] dosya / ağ okuması yapabilir. */
-    fun import(ctx: Context, label: String, single: Boolean = false, load: () -> String) {
+    /**
+     * Arka planda okuyup listeye ekler. [parse] dosya / ağ okuması yapabilir ve ayrıştırılmış
+     * girişleri döndürür (büyük listeler satır satır ayrıştırılır, tamamı belleğe alınmaz).
+     */
+    fun import(ctx: Context, label: String, parse: () -> List<String>) {
         if (busy != null) return
         val app = ctx.applicationContext
         busy = label
         scope.launch {
             val message = try {
                 val (found, added) = withContext(Dispatchers.IO) {
-                    val raw = load()
-                    val parsed = if (single) SiteBlocklist.parseSingle(raw) else SiteBlocklist.parse(raw)
+                    val parsed = parse()
                     parsed.size to SiteBlocklist.add(app, parsed)
                 }
                 if (found == 0) "Listede geçerli site bulunamadı"

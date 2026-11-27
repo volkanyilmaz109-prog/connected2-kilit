@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Browser;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -25,7 +26,6 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.WindowInsets;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -241,6 +241,8 @@ public class BlockerService extends AccessibilityService {
     private long launcherScanMs;
     private long lastCoverLogAt;
     private long lastAutoDumpAt;
+    /** Kaydedicinin "Kaydet / Bitti" düğmesi; servisle yaşar, servis kapanınca kaldırılır. */
+    private View recorderButton;
 
     private final Runnable refreshRunnable = () -> {
         refreshPending = false;
@@ -367,7 +369,7 @@ public class BlockerService extends AccessibilityService {
         handler.removeCallbacksAndMessages(null);
         removeOverlays();
         removeSiteBlock();
-        C2Recorder.INSTANCE.hideButton(wm);
+        hideRecorderButton();
         shownRects = null;
         hasPending = false;
     }
@@ -505,9 +507,12 @@ public class BlockerService extends AccessibilityService {
             leaveTarget();
             return;
         }
-        if (C2Recorder.INSTANCE.getArmed() && wm != null) {
-            C2Recorder.INSTANCE.showButton(this, wm, () -> {
+        if (C2Recorder.INSTANCE.getArmed() && wm != null && recorderButton == null) {
+            recorderButton = C2Recorder.INSTANCE.showButton(this, wm, () -> {
                 recordC2("elle");
+                return kotlin.Unit.INSTANCE;
+            }, () -> {
+                hideRecorderButton();
                 return kotlin.Unit.INSTANCE;
             });
         }
@@ -564,7 +569,7 @@ public class BlockerService extends AccessibilityService {
     }
 
     private void leaveTarget() {
-        if (targetInFront) C2Recorder.INSTANCE.hideButton(wm);
+        if (targetInFront) hideRecorderButton();
 
         targetInFront = false;
         lastSlots = null;
@@ -1200,26 +1205,32 @@ public class BlockerService extends AccessibilityService {
         siteBlockPkg = null;
     }
 
+    /**
+     * Engel ekranı. Uygulamanın koyu temasıyla (Theme.C2MKilit.Overlay) ve marka renkleriyle
+     * çizilir; metinler kaynak dosyasında (strings.xml).
+     */
     private View createSiteBlockView() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFA0B1020);
+        Context ui = new ContextThemeWrapper(this, R.style.Theme_C2MKilit_Overlay);
+        FrameLayout root = new FrameLayout(ui);
+        root.setBackgroundColor(ui.getColor(R.color.overlay_bg));
+        // Tıklanabilir kök dokunuşu kendisi tüketir: alttaki sayfaya geçmez.
         root.setClickable(true);
-        root.setOnTouchListener((view, e) -> true); // alttaki sayfaya dokunuş geçmesin
 
-        LinearLayout col = new LinearLayout(this);
+        LinearLayout col = new LinearLayout(ui);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         int pad = dp(28);
         col.setPadding(pad, pad, pad, pad);
 
-        ImageView icon = new ImageView(this);
+        ImageView icon = new ImageView(ui);
         icon.setImageResource(R.drawable.ic_block);
-        icon.setColorFilter(0xFFF87171);
+        icon.setColorFilter(ui.getColor(R.color.overlay_error));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         col.addView(icon, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
-        TextView title = new TextView(this);
-        title.setText("Bu site engelli");
-        title.setTextColor(Color.WHITE);
+        TextView title = new TextView(ui);
+        title.setText(R.string.site_block_title);
+        title.setTextColor(ui.getColor(R.color.overlay_on_bg));
         title.setTextSize(26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setGravity(Gravity.CENTER);
@@ -1228,8 +1239,8 @@ public class BlockerService extends AccessibilityService {
         tl.topMargin = dp(20);
         col.addView(title, tl);
 
-        siteBlockHostView = new TextView(this);
-        siteBlockHostView.setTextColor(0xFFCBD5E1);
+        siteBlockHostView = new TextView(ui);
+        siteBlockHostView.setTextColor(ui.getColor(R.color.overlay_muted));
         siteBlockHostView.setTextSize(16);
         siteBlockHostView.setTypeface(Typeface.MONOSPACE);
         siteBlockHostView.setGravity(Gravity.CENTER);
@@ -1238,9 +1249,9 @@ public class BlockerService extends AccessibilityService {
         hl.topMargin = dp(10);
         col.addView(siteBlockHostView, hl);
 
-        TextView msg = new TextView(this);
-        msg.setText("Bu siteyi kendin engelledin. Dürtü birkaç dakikada geçer; derin bir nefes al.");
-        msg.setTextColor(0xFFE2E8F0);
+        TextView msg = new TextView(ui);
+        msg.setText(R.string.site_block_message);
+        msg.setTextColor(ui.getColor(R.color.overlay_on_bg));
         msg.setTextSize(16);
         msg.setGravity(Gravity.CENTER);
         msg.setLineSpacing(0, 1.3f);
@@ -1249,18 +1260,14 @@ public class BlockerService extends AccessibilityService {
         ml.topMargin = dp(16);
         col.addView(msg, ml);
 
-        Button back = new Button(this);
-        back.setText("Geri dön");
-        back.setAllCaps(false);
+        TextView back = overlayButton(ui, R.string.site_block_back, true);
         back.setOnClickListener(v -> performGlobalAction(GLOBAL_ACTION_BACK));
         LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
         bl.topMargin = dp(36);
         col.addView(back, bl);
 
-        Button home = new Button(this);
-        home.setText("Ana ekrana git");
-        home.setAllCaps(false);
+        TextView home = overlayButton(ui, R.string.site_block_home, false);
         home.setOnClickListener(v -> performGlobalAction(GLOBAL_ACTION_HOME));
         LinearLayout.LayoutParams hb = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
@@ -1270,6 +1277,30 @@ public class BlockerService extends AccessibilityService {
         root.addView(col, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         return root;
+    }
+
+    /** Uygulamadaki düğmelere benzer: dolgulu (birincil) ya da çerçeveli, yuvarlak köşeli. */
+    private TextView overlayButton(Context ui, int text, boolean primary) {
+        TextView b = new TextView(ui);
+        b.setText(text);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setClickable(true);
+        b.setFocusable(true);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(28));
+        if (primary) {
+            bg.setColor(ui.getColor(R.color.overlay_primary));
+            b.setTextColor(ui.getColor(R.color.overlay_on_primary));
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            bg.setStroke(dp(1), ui.getColor(R.color.overlay_outline));
+            b.setTextColor(ui.getColor(R.color.overlay_primary));
+        }
+        android.content.res.ColorStateList ripple = android.content.res.ColorStateList.valueOf(0x33FFFFFF);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(ripple, bg, null));
+        return b;
     }
 
     private WindowManager.LayoutParams siteBlockParams() {
@@ -1354,21 +1385,10 @@ public class BlockerService extends AccessibilityService {
     }
 
     /**
-     * Ekranda görünen bir görünümün metni / açıklaması [text]'i içeriyor mu (exact: metin tam
-     * olarak bu ya da bununla başlıyor mu). Gizli görünümler sayılmaz.
+     * Ekranda görünen bir görünümün metni / açıklaması [text]'i içeriyorsa (exact: metin tam
+     * olarak bu ya da bununla başlıyorsa) o metni (yoksa açıklamasını) döndürür. Gizli
+     * görünümler sayılmaz.
      */
-    private static boolean hasVisibleText(AccessibilityNodeInfo root, String text, boolean exact) {
-        List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
-        if (found == null) return false;
-        for (AccessibilityNodeInfo n : found) {
-            if (!n.isVisibleToUser()) continue;
-            if (!exact) return true;
-            if (startsWithWord(n.getText(), text) || startsWithWord(n.getContentDescription(), text)) return true;
-        }
-        return false;
-    }
-
-    /** hasVisibleText gibi, ama eşleşen görünümün metnini (yoksa açıklamasını) döndürür. */
     private static String visibleMatch(AccessibilityNodeInfo root, String text, boolean exact) {
         List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
         if (found == null) return null;
@@ -1455,6 +1475,11 @@ public class BlockerService extends AccessibilityService {
             }
         }
         EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, what, null, sb.toString());
+    }
+
+    private void hideRecorderButton() {
+        C2Recorder.INSTANCE.hideButton(wm, recorderButton);
+        recorderButton = null;
     }
 
     /** C2'nin şu anki pencerelerini kaydediciye ver. */
@@ -1641,7 +1666,10 @@ public class BlockerService extends AccessibilityService {
         icon.setImageResource(R.drawable.ic_block);
         int size = dp(24);
         box.addView(icon, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        box.setOnTouchListener((view, e) -> true); // dokunmayı yut
+        // Tıklanabilir görünüm dokunuşu kendisi tüketir: alttaki sekmeye geçmez. Dokunma
+        // dinleyicisine gerek yok (lint: ClickableViewAccessibility).
+        box.setClickable(true);
+        box.setContentDescription(getString(R.string.tab_block_description));
         return box;
     }
 
