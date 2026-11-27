@@ -27,7 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +43,9 @@ import com.volkan.c2mblocker.C2Recorder
 import com.volkan.c2mblocker.EventLog
 import com.volkan.c2mblocker.R
 import com.volkan.c2mblocker.Sys
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Ayarlar → Tanılama: olay günlüğü ve C2 ekran kaydedici. İkisi de yalnızca bu telefonda
@@ -50,10 +55,16 @@ import com.volkan.c2mblocker.Sys
 internal fun DiagnosticsCard(tick: Int) {
     val ctx = LocalContext.current
     val appName = ctx.getString(R.string.app_name)
+    val scope = rememberCoroutineScope()
     var showLog by remember { mutableStateOf(false) }
     var version by remember { mutableIntStateOf(0) }
-    val logCount = remember(tick, version) { EventLog.entries(ctx).size }
-    val screens = remember(tick, version) { C2Recorder.count(ctx) }
+    // Sayılar arka planda okunur; günlük dosyası her saniye yeniden ayrıştırılmaz (sayaç).
+    val logCount by produceState(0, tick, version) {
+        value = withContext(Dispatchers.IO) { EventLog.count(ctx) }
+    }
+    val screens by produceState(0, tick, version) {
+        value = withContext(Dispatchers.IO) { C2Recorder.count(ctx) }
+    }
     var armed by remember(tick) { mutableStateOf(C2Recorder.armed) }
     var plain by remember { mutableStateOf(C2Recorder.plainText) }
 
@@ -132,7 +143,12 @@ internal fun DiagnosticsCard(tick: Int) {
             }
             if (screens > 0) {
                 TextButton(
-                    onClick = { C2Recorder.clear(ctx); version++ },
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { C2Recorder.clear(ctx) }
+                            version++
+                        }
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("Kayıtları sil") }
             }
@@ -148,26 +164,33 @@ internal fun DiagnosticsCard(tick: Int) {
     if (showLog) {
         EventLogDialog(
             appName = appName,
-            onClear = { EventLog.clear(ctx); version++ },
+            onCleared = { version++ },
             onDismiss = { showLog = false },
         )
     }
 }
 
 @Composable
-private fun EventLogDialog(appName: String, onClear: () -> Unit, onDismiss: () -> Unit) {
+private fun EventLogDialog(appName: String, onCleared: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
-    val entries = remember(version) { EventLog.entries(ctx) }
+    var working by remember { mutableStateOf(false) }
+    val entries by produceState<List<EventLog.Entry>?>(null, version) {
+        value = withContext(Dispatchers.IO) { EventLog.entries(ctx) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Olay günlüğü") },
         text = {
-            if (entries.isEmpty()) {
+            val list = entries
+            if (list == null) {
+                Text("Okunuyor…", style = MaterialTheme.typography.bodyMedium)
+            } else if (list.isEmpty()) {
                 Text("Henüz kayıt yok.", style = MaterialTheme.typography.bodyMedium)
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(entries) { e ->
+                    items(list) { e ->
                         Text(
                             EventLog.display(e),
                             fontFamily = FontFamily.Monospace,
@@ -178,15 +201,37 @@ private fun EventLogDialog(appName: String, onClear: () -> Unit, onDismiss: () -
                 }
             }
         },
+        // Dışa aktarma ve temizleme dosya işi: arka planda yapılır, bitince paylaşım açılır.
         confirmButton = {
-            TextButton(onClick = {
-                val f = EventLog.exportFile(ctx, appName, BuildConfig.VERSION_NAME)
-                Sys.shareFile(ctx, f, "$appName olay günlüğü")
-            }) { Text("Paylaş") }
+            TextButton(
+                enabled = !working,
+                onClick = {
+                    working = true
+                    scope.launch {
+                        val f = runCatching {
+                            withContext(Dispatchers.IO) { EventLog.exportFile(ctx, appName, BuildConfig.VERSION_NAME) }
+                        }.getOrNull()
+                        working = false
+                        if (f != null) Sys.shareFile(ctx, f, "$appName olay günlüğü")
+                        else Toast.makeText(ctx, "Günlük dışa aktarılamadı", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) { Text("Paylaş") }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { onClear(); version++ }) { Text("Temizle") }
+                TextButton(
+                    enabled = !working,
+                    onClick = {
+                        working = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { EventLog.clear(ctx) }
+                            working = false
+                            version++
+                            onCleared()
+                        }
+                    },
+                ) { Text("Temizle") }
                 TextButton(onClick = onDismiss) { Text("Kapat") }
             }
         },

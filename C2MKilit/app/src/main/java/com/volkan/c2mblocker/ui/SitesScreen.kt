@@ -42,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -70,13 +69,12 @@ private const val PASTE_FIELD_LIMIT = 100_000
 @Composable
 fun SitesScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var version by remember { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var single by rememberSaveable { mutableStateOf("") }
     var dialog by rememberSaveable { mutableStateOf(SitesDialog.None) }
     val busy = SiteJobs.busy
 
-    val sites by produceState(initialValue = emptyList<String>(), version, SiteJobs.generation) {
+    val sites by produceState(initialValue = emptyList<String>(), SiteJobs.generation) {
         value = withContext(Dispatchers.Default) { SiteBlocklist.sorted(ctx) }
     }
     val q = query.trim().lowercase()
@@ -253,10 +251,7 @@ fun SitesScreen(onBack: () -> Unit) {
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
-                        IconButton(onClick = {
-                            SiteBlocklist.remove(ctx, domain)
-                            version++
-                        }) {
+                        IconButton(onClick = { SiteJobs.remove(ctx, domain) }) {
                             Icon(Icons.Rounded.Close, contentDescription = "$domain sitesini listeden çıkar")
                         }
                     }
@@ -282,8 +277,7 @@ fun SitesScreen(onBack: () -> Unit) {
             text = { Text("%,d site listeden çıkarılacak. Bu geri alınamaz.".format(sites.size)) },
             confirmButton = {
                 TextButton(onClick = {
-                    SiteBlocklist.clear(ctx)
-                    version++
+                    SiteJobs.clear(ctx)
                     dialog = SitesDialog.None
                 }) { Text("Sil", color = MaterialTheme.colorScheme.error) }
             },

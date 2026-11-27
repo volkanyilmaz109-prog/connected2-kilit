@@ -54,5 +54,25 @@ internal object SiteJobs {
         }
     }
 
+    /**
+     * Tek siteyi siler / listeyi temizler. 77 binlik listede dosyanın tamamı yeniden yazıldığı
+     * için arka planda çalışır; arayüz takılmaz.
+     */
+    fun remove(ctx: Context, domain: String) = edit(ctx, "Silinemedi") { SiteBlocklist.remove(it, domain) }
+
+    fun clear(ctx: Context) = edit(ctx, "Liste temizlenemedi") { SiteBlocklist.clear(it) }
+
+    private fun edit(ctx: Context, failure: String, block: (Context) -> Unit) {
+        val app = ctx.applicationContext
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { block(app) }
+            } catch (e: Exception) {
+                result = "$failure: ${e.message ?: e.javaClass.simpleName}"
+            }
+            generation++
+        }
+    }
+
     fun takeResult(): String? = result.also { result = null }
 }

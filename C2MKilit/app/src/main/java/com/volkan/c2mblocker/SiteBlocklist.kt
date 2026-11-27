@@ -2,7 +2,10 @@ package com.volkan.c2mblocker
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.util.AtomicFile
+import java.io.BufferedWriter
 import java.io.File
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -45,24 +48,46 @@ object SiteBlocklist {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(BlockerService.PREFS, Context.MODE_PRIVATE)
 
+    /** Liste belleğe yüklendiyse tamamı; yüklenmediyse dosyayı okur (arka planda çağır). */
     fun all(ctx: Context): Set<String> {
         cache?.let { return it }
         synchronized(this) {
             cache?.let { return it }
-            val f = file(ctx)
-            val loaded: Set<String> = if (f.exists()) {
-                f.useLines { lines -> lines.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet() }
-            } else {
-                emptySet()
-            }
+            val loaded = readList(file(ctx))
             cache = loaded
             return loaded
         }
     }
 
+    /** Liste belleğe yüklendi mi. */
+    @JvmStatic
+    fun isLoaded(): Boolean = cache != null
+
+    /** Yüklendiyse site sayısı, yoksa null. Dosya okumaz. */
+    fun cachedSize(): Int? = cache?.size
+
+    /**
+     * Listeyi arka planda belleğe yükler; bitince [onLoaded] (arka plan iş parçacığında) çağrılır.
+     * Servis başlarken ve uygulama açılırken: ilk tarayıcı olayında ya da ilk ekranda 77 bin
+     * satır ana iş parçacığında okunmasın.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun preload(ctx: Context, onLoaded: Runnable? = null) {
+        if (cache != null) {
+            onLoaded?.run()
+            return
+        }
+        val app = ctx.applicationContext
+        Thread({
+            runCatching { all(app) }
+            onLoaded?.run()
+        }, "vocd-sites").apply { isDaemon = true }.start()
+    }
+
     fun sorted(ctx: Context): List<String> = all(ctx).sorted()
 
-    /** Listeye ekler, gerçekten yeni olan site sayısını döndürür. */
+    /** Listeye ekler, gerçekten yeni olan site sayısını döndürür. Arka planda çağır. */
     fun add(ctx: Context, domains: Collection<String>): Int = synchronized(this) {
         val set = HashSet(all(ctx))
         val before = set.size
@@ -71,22 +96,45 @@ object SiteBlocklist {
         set.size - before
     }
 
+    /** Arka planda çağır: tüm dosyayı yeniden yazar. */
     fun remove(ctx: Context, domain: String) = synchronized(this) {
         val set = HashSet(all(ctx))
         if (set.remove(domain)) save(ctx, set)
     }
 
+    /** Arka planda çağır. */
     fun clear(ctx: Context) = synchronized(this) { save(ctx, emptySet()) }
 
+    /** Yazma başarısız olursa dosya da önbellek de eski listede kalır (hata yukarı iletilir). */
     private fun save(ctx: Context, set: Set<String>) {
-        val target = file(ctx)
-        val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
-        tmp.bufferedWriter().use { w -> set.forEach { w.write(it); w.newLine() } }
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            tmp.renameTo(target)
-        }
+        writeList(file(ctx), set.asSequence())
         cache = HashSet(set)
+    }
+
+    /**
+     * Listeyi atomik yazar: önce yanındaki geçici dosyaya, bitince tek adımda yerine.
+     * Yazma yarıda kalırsa (disk dolu, süreç öldü) eski dosya olduğu gibi kalır.
+     */
+    internal fun writeList(target: File, items: Sequence<String>) {
+        val af = AtomicFile(target)
+        val out = af.startWrite()
+        try {
+            val w = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
+            items.forEach { w.write(it); w.write('\n'.code) }
+            w.flush() // akışı kapatma: finishWrite diske eşitleyip kendisi kapatır
+            af.finishWrite(out)
+        } catch (e: Throwable) {
+            af.failWrite(out)
+            throw e
+        }
+    }
+
+    internal fun readList(target: File): Set<String> {
+        val af = AtomicFile(target)
+        if (!target.exists() && !File(target.path + ".bak").exists()) return emptySet()
+        return af.openRead().bufferedReader().useLines { lines ->
+            lines.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+        }
     }
 
     @JvmStatic
@@ -110,6 +158,20 @@ object SiteBlocklist {
      */
     @JvmStatic
     fun match(ctx: Context, host: String): String? = matchIn(all(ctx), host)
+
+    /**
+     * Servis için: liste henüz yüklenmediyse dosya okumadan null döner ve yüklemeyi başlatır
+     * (servisin ana iş parçacığı beklemesin; yükleme bitince servis yeniden tarar).
+     */
+    @JvmStatic
+    fun matchIfLoaded(ctx: Context, host: String): String? {
+        val set = cache
+        if (set == null) {
+            preload(ctx)
+            return null
+        }
+        return matchIn(set, host)
+    }
 
     internal fun matchIn(set: Set<String>, host: String): String? {
         if (set.isEmpty()) return null

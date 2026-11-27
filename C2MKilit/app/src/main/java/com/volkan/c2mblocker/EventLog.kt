@@ -105,7 +105,10 @@ object EventLog {
         }
     }
 
-    /** En yeni en üstte. Arka plan iş parçacığında çağırmak daha iyi ama kısa sürer. */
+    /** Kayıt sayısı; dosya her seferinde yeniden ayrıştırılmaz (ilk çağrı sayar). Arka planda çağır. */
+    fun count(ctx: Context): Int = ring(ctx).size()
+
+    /** En yeni en üstte. Dosya okur: arka plan iş parçacığında çağır. */
     fun entries(ctx: Context): List<Entry> =
         ring(ctx).lines().mapNotNull { parse(it) }.asReversed()
 
@@ -199,9 +202,20 @@ object EventLog {
 internal class RingFile(private val file: File, private val max: Int) {
     private var count = -1
 
+    private fun ensureCount() {
+        if (count < 0) count = if (file.exists()) file.useLines { lines -> lines.count { it.isNotEmpty() } } else 0
+    }
+
+    /** Okunabilecek satır sayısı (en fazla max); sayaçtan okunur. */
+    @Synchronized
+    fun size(): Int {
+        ensureCount()
+        return minOf(count, max)
+    }
+
     @Synchronized
     fun append(line: String) {
-        if (count < 0) count = if (file.exists()) file.useLines { it.count() } else 0
+        ensureCount()
         file.appendText(line + "\n")
         count++
         if (count >= max * 2) {

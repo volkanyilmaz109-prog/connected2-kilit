@@ -187,7 +187,8 @@ public class BlockerService extends AccessibilityService {
     private long lastGuardToastAt;
     private String lastBlockedHost;
     private long lastSiteBlockAt;
-    private static final long GENERIC_SCAN_MS = 150;
+    /** Genel ağaç taraması (bilinen adres çubuğu yokken) tarayıcı başına en sık bu aralıkla. */
+    private static final long GENERIC_SCAN_MS = 400;
     /** Engelli site açıkken tarayıcının üstünü kaplayan tam ekran katman. */
     private View siteBlockView;
     private TextView siteBlockHostView;
@@ -202,6 +203,26 @@ public class BlockerService extends AccessibilityService {
     private boolean siteHit;
     private String lastScanPkg;
     private long lastScanAt;
+    /** Son yenilemenin başladığı an; tarayıcının sıradan içerik olayları buna göre kısıtlanır. */
+    private long lastRefreshAt = Long.MIN_VALUE / 2;
+    /**
+     * Tarayıcıda kaydırma sürekli içerik olayı üretir. Adres değişmediyse yenileme en sık bu
+     * aralıkla yapılır (kısıtlama: ertelenmez). Sayfa / adres değişimi beklemeden işlenir.
+     */
+    private static final long BROWSER_THROTTLE_MS = 120;
+    /** Yenileme sayacı (olay günlüğü, 5 sn'lik pencere): olay ve yenileme sayıları. */
+    private long statSince;
+    private int statEvents;
+    private int statBrowserEvents;
+    private int statRefreshes;
+    private int statBrowserRefreshes;
+    /** Ekran yoğunluğu; her dp() çağrısında kaynaklara gidilmesin. */
+    private float density;
+    /** Son yazılan "son görülen paket"; her pencere değişiminde prefs yazılmasın. */
+    private String lastPkgWritten;
+    /** Varsayılan klavye (Settings.Secure); en sık 5 sn'de bir okunur. */
+    private String cachedIme;
+    private long cachedImeAt = Long.MIN_VALUE / 2;
 
     // ---- tanılama (olay günlüğü, C2 ekran kaydedici)
     /** C2'nin son TYPE_WINDOW_STATE_CHANGED sınıf adı (etkinlik / iletişim kutusu). */
@@ -237,18 +258,28 @@ public class BlockerService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        density = getResources().getDisplayMetrics().density;
         // Güncelleme kurulduysa servis yeniden bağlanır: kurulum için açılan serbest süreyi kapat.
         SharedPreferences p = prefs(this);
         if (p.getBoolean(KEY_UPDATE_GRACE, false)) {
             p.edit().putBoolean(KEY_UPDATE_GRACE, false).putLong(KEY_GRACE_UNTIL, 0).apply();
         }
+        // Site listesi (77 bin satır olabilir) arka planda yüklensin; bitince ekran yeniden taransın.
+        SiteBlocklist.preload(this, () -> handler.post(() -> scheduleRefresh(0)));
         scheduleRefresh(0);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        density = getResources().getDisplayMetrics().density;
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         CharSequence pkg = event.getPackageName();
         int type = event.getEventType();
+        statEvents++;
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null) {
             rememberPackage(pkg.toString());
             noteForeground(pkg.toString());
@@ -270,8 +301,18 @@ public class BlockerService extends AccessibilityService {
         // kaçıyordu). Hızlı tarama yalnızca C2, tarayıcılar ve açık bir engel katmanı için.
         long delay;
         String p = pkg != null ? pkg.toString() : null;
-        if (p != null && (isTarget(this, p) || BROWSERS.containsKey(p) || BrowserApps.isBrowser(this, p))) {
+        if (p != null && isTarget(this, p)) {
             delay = 16;
+        } else if (p != null && (BROWSERS.containsKey(p) || BrowserApps.isBrowser(this, p))) {
+            statBrowserEvents++;
+            // Sayfa / pencere değişti ya da bir metin (adres) değişti: hemen bak. Kaydırma gibi
+            // diğer içerik olayları en sık BROWSER_THROTTLE_MS'de bir; her biri tarayıcının
+            // arayüz iş parçacığında ağaç sorgusu demek.
+            boolean urgent = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    || (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                    && (event.getContentChangeTypes() & AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0);
+            delay = urgent ? 16
+                    : Math.max(16, lastRefreshAt + BROWSER_THROTTLE_MS - SystemClock.uptimeMillis());
         } else if (p != null && isGuarded(p) && isStrictActive(this)) {
             delay = 40; // ana ekran / ayarlar / kaldırma ekranı: silme koruması gecikmesin
         } else if (targetInFront || siteBlockView != null) {
@@ -279,7 +320,9 @@ public class BlockerService extends AccessibilityService {
         } else if (stateChange) {
             delay = 60; // uygulama değişti: C2'den çıkıldıysa katmanlar çabuk kalksın
         } else {
-            delay = 300;
+            // İlgisiz bir uygulamanın içerik olayı (video arayüzü, animasyon): ekranda C2,
+            // tarayıcı ya da engel katmanı yokken yenilemek boşa pil harcar.
+            return;
         }
         requestRefresh(delay);
     }
@@ -333,6 +376,7 @@ public class BlockerService extends AccessibilityService {
 
     private void refresh() {
         long startedAt = SystemClock.uptimeMillis();
+        lastRefreshAt = startedAt;
         guardMsThisRefresh = 0;
         refreshInner();
         long took = SystemClock.uptimeMillis() - startedAt;
@@ -341,6 +385,29 @@ public class BlockerService extends AccessibilityService {
             EventLog.INSTANCE.log(this, EventLog.SLOW, foregroundPkg, null,
                     "yenileme " + took + " ms (koruma " + guardMsThisRefresh + " ms)", null, "");
         }
+        statRefreshes++;
+        if (browserSeen) statBrowserRefreshes++;
+        flushRefreshStats(startedAt);
+    }
+
+    /**
+     * Yenileme sayacı: 5 sn'lik pencerede gelen olay ve yapılan yenileme sayısı. Tarayıcıda
+     * kaydırırken ne kadar tarama yapıldığını ölçmek için; yalnızca sayı yüksekse yazılır.
+     */
+    private void flushRefreshStats(long now) {
+        if (statSince == 0) statSince = now;
+        if (now - statSince < 5000) return;
+        if (statRefreshes >= 10) {
+            EventLog.INSTANCE.log(this, EventLog.INFO, foregroundPkg, null, "yenileme sayacı",
+                    null, (now - statSince) / 1000 + " sn: " + statEvents + " olay (tarayıcı "
+                            + statBrowserEvents + "), " + statRefreshes + " yenileme (tarayıcıda "
+                            + statBrowserRefreshes + ")");
+        }
+        statSince = now;
+        statEvents = 0;
+        statBrowserEvents = 0;
+        statRefreshes = 0;
+        statBrowserRefreshes = 0;
     }
 
     private void refreshInner() {
@@ -916,10 +983,16 @@ public class BlockerService extends AccessibilityService {
                     }
                 }
             }
-            if (found == 0) dbg.append("\nBilinen adres çubuğu (").append(String.join(", ", ids)).append(") yok");
+            if (found > 0) {
+                // Bilinen adres çubuğu bulundu ve değerlendirildi: genel ağaç taramasına gerek yok.
+                recordSiteDebug(dbg.append("\n→ listede eşleşme yok"));
+                return;
+            }
+            dbg.append("\nBilinen adres çubuğu (").append(String.join(", ", ids)).append(") yok");
         }
         // Bilinen kimlikler tutmadıysa (tarayıcı güncellenmiş, ya da listede olmayan bir tarayıcı)
-        // adres çubuğuna benzeyen tüm alanlara bak. Ağaç taraması pahalı; tarayıcı başına seyrek yap.
+        // adres çubuğuna benzeyen tüm alanlara bak. Ağaç taraması pahalı (en fazla 2500 düğüm,
+        // tarayıcının arayüz iş parçacığında); tarayıcı başına seyrek yap.
         long now = SystemClock.uptimeMillis();
         if (pkg.equals(lastScanPkg) && now - lastScanAt < GENERIC_SCAN_MS) return;
         lastScanPkg = pkg;
@@ -955,7 +1028,13 @@ public class BlockerService extends AccessibilityService {
                 dbg.append(" → site değil");
                 continue;
             }
-            if (SiteBlocklist.match(this, host) != null) return host;
+            if (!SiteBlocklist.isLoaded()) {
+                // Liste arka planda yükleniyor; bitince servis yeniden tarar (onServiceConnected).
+                SiteBlocklist.matchIfLoaded(this, host);
+                dbg.append(" → liste yükleniyor");
+                continue;
+            }
+            if (SiteBlocklist.matchIfLoaded(this, host) != null) return host;
             dbg.append(" → site (").append(EventLog.INSTANCE.maskHost(host)).append("), listede yok");
         }
         return null;
@@ -1070,11 +1149,25 @@ public class BlockerService extends AccessibilityService {
     private void noteForeground(String pkg) {
         // VOCD'nin kendi katman penceresi de olay üretebilir; o ön plan değişimi değil.
         if (pkg.equals("com.android.systemui") || pkg.equals(getPackageName())) return;
-        String ime = android.provider.Settings.Secure.getString(getContentResolver(),
-                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+        String ime = defaultIme();
         if (ime != null && ime.startsWith(pkg + "/")) return;
         foregroundPkg = pkg;
         if (siteBlockView != null && siteBlockPkg != null && !pkg.equals(siteBlockPkg)) scheduleRefresh(0);
+    }
+
+    /** Varsayılan klavye; her pencere değişiminde ayar sağlayıcısına gidilmesin diye 5 sn önbellek. */
+    private String defaultIme() {
+        long now = SystemClock.uptimeMillis();
+        if (now - cachedImeAt > 5000) {
+            cachedImeAt = now;
+            try {
+                cachedIme = android.provider.Settings.Secure.getString(getContentResolver(),
+                        android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            } catch (RuntimeException e) {
+                cachedIme = null;
+            }
+        }
+        return cachedIme;
     }
 
     private void showSiteBlock(String host) {
@@ -1590,17 +1683,38 @@ public class BlockerService extends AccessibilityService {
 
     private void rememberPackage(String pkg) {
         if (pkg.equals(getPackageName()) || pkg.equals("com.android.systemui")) return;
+        if (pkg.equals(lastPkgWritten)) return; // yalnızca değişince yaz
+        lastPkgWritten = pkg;
         prefs(this).edit().putString(KEY_LAST_PKG, pkg).apply();
     }
 
+    /** Ayrıştırılmış hedef listesi; tercih metni değişmedikçe yeniden bölünmez. */
+    private static final class Targets {
+        final String raw;
+        final Set<String> set;
+
+        Targets(String raw, Set<String> set) {
+            this.raw = raw;
+            this.set = set;
+        }
+    }
+
+    private static volatile Targets targetsCache;
+
+    /** Sıcak yolda (her olay, her pencere) çağrılır: metin değişmediyse önbellekten döner. */
     static Set<String> getTargets(Context ctx) {
         String raw = prefs(ctx).getString(KEY_TARGETS, DEFAULT_TARGETS);
+        if (raw == null) raw = "";
+        Targets t = targetsCache;
+        if (t != null && t.raw.equals(raw)) return t.set;
         Set<String> out = new HashSet<>();
         for (String s : raw.split(",")) {
             s = s.trim();
             if (!s.isEmpty()) out.add(s);
         }
-        return out;
+        Set<String> frozen = Collections.unmodifiableSet(out);
+        targetsCache = new Targets(raw, frozen);
+        return frozen;
     }
 
     static boolean isTarget(Context ctx, CharSequence pkg) {
@@ -1626,6 +1740,7 @@ public class BlockerService extends AccessibilityService {
     }
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        if (density == 0f) density = getResources().getDisplayMetrics().density;
+        return Math.round(v * density);
     }
 }

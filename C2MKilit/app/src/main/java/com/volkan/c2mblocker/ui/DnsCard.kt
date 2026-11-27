@@ -20,7 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,24 +59,26 @@ internal object DnsFilters {
 }
 
 @Composable
-internal fun PrivateDnsCard(tick: Int) {
+internal fun PrivateDnsCard(net: NetState?) {
     val ctx = LocalContext.current
     val supported = Build.VERSION.SDK_INT >= 28
-    val host = remember(tick) { Sys.privateDnsHost(ctx) }
+    val host = net?.privateDnsHost
     val active = DnsFilters.ALL.firstOrNull { it.host.equals(host, ignoreCase = true) }
-    val vpn = remember(tick) { Sys.vpnActive(ctx) }
+    val vpn = net?.vpn == true
 
     SectionCard {
         ChecklistRow(
             icon = Icons.Rounded.Dns,
             title = "Özel DNS filtresi",
             ok = when {
+                net == null -> null
                 active != null -> true
                 host != null -> null
                 else -> false
             },
             detail = when {
                 !supported -> "Android 9 ve üstünde var"
+                net == null -> "Okunuyor…"
                 active != null -> "Açık: ${active.name}"
                 host != null -> "Başka bir sunucu: $host"
                 else -> "Kapalı"

@@ -61,4 +61,21 @@ class EventLogTest {
         assertTrue(ring.lines().isEmpty())
         dir.deleteRecursively()
     }
+
+    @Test
+    fun ringFileSizeComesFromCounter() {
+        val dir = Files.createTempDirectory("ring").toFile()
+        val f = File(dir, "r.txt")
+        val ring = RingFile(f, 5)
+        assertEquals(0, ring.size())
+        for (i in 1..3) ring.append("satır $i")
+        assertEquals(3, ring.size())
+        for (i in 4..12) ring.append("satır $i")
+        assertEquals(5, ring.size())
+        // Yeniden açılınca dosyadan bir kez sayılır.
+        assertEquals(5, RingFile(f, 5).size())
+        ring.clear()
+        assertEquals(0, ring.size())
+        dir.deleteRecursively()
+    }
 }

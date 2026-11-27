@@ -65,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -86,7 +87,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,7 +119,10 @@ import com.volkan.c2mblocker.LockPolicy
 import com.volkan.c2mblocker.SiteBlocklist
 import com.volkan.c2mblocker.Sys
 import com.volkan.c2mblocker.Vault
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class Screen { Setup, Locked, Dashboard, Sites }
 
@@ -295,16 +301,26 @@ private fun LockScreen(onUnlock: () -> Unit) {
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+
+    // PBKDF2 (20 bin tur, gerekirse iki kez) arayüzü dondurmasın: arka planda doğrula.
     fun attempt() {
-        if (lockMs > 0 || input.isBlank()) return
-        if (Vault.verify(ctx, input)) {
-            Vault.registerSuccess(ctx)
-            onUnlock()
-        } else {
-            Vault.registerFailure(ctx)
-            lockMs = Vault.lockoutRemainingMs(ctx)
-            error = "Şifre yanlış"
-            input = ""
+        if (checking || lockMs > 0 || input.isBlank()) return
+        val typed = input
+        checking = true
+        scope.launch {
+            val ok = withContext(Dispatchers.Default) { Vault.verify(ctx, typed) }
+            checking = false
+            if (ok) {
+                Vault.registerSuccess(ctx)
+                onUnlock()
+            } else {
+                Vault.registerFailure(ctx)
+                lockMs = Vault.lockoutRemainingMs(ctx)
+                error = "Şifre yanlış"
+                input = ""
+            }
         }
     }
 
@@ -369,12 +385,18 @@ private fun LockScreen(onUnlock: () -> Unit) {
 
         Button(
             onClick = { attempt() },
-            enabled = !locked && input.isNotBlank(),
+            enabled = !locked && !checking && input.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) {
-            Icon(Icons.Rounded.LockOpen, contentDescription = null, Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Kilidi aç")
+            if (checking) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Denetleniyor…")
+            } else {
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Kilidi aç")
+            }
         }
     }
 }
@@ -479,16 +501,24 @@ private fun AppTab(serviceOn: Boolean, strict: Boolean) {
 @Composable
 private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
     val ctx = LocalContext.current
-    val siteCount = remember(tick) { SiteBlocklist.all(ctx).size }
+    // Dosya, ağ ve paket sorguları arayüz iş parçacığında yapılmaz.
+    val loadedCount by produceState(SiteBlocklist.cachedSize(), SiteJobs.generation) {
+        value = withContext(Dispatchers.IO) { SiteBlocklist.all(ctx).size }
+    }
+    val siteCount = loadedCount ?: 0
     val siteBlocks = remember(tick) { SiteBlocklist.blockCount(ctx) }
     var sitesOn by remember { mutableStateOf(SiteBlocklist.isEnabled(ctx)) }
-    val dnsOn = remember(tick) { Sys.privateDnsHost(ctx) != null }
-    val browserCount = remember(tick) { com.volkan.c2mblocker.BrowserApps.packages(ctx).size }
+    val net by rememberNetState()
+    val dnsOn = net?.privateDnsHost != null
+    val browserCount by produceState<Int?>(null) {
+        value = withContext(Dispatchers.IO) { com.volkan.c2mblocker.BrowserApps.packages(ctx).size }
+    }
 
     SitesHero(
         siteCount = siteCount,
         blockCount = siteBlocks,
-        browser = browserBlockState(serviceOn, sitesOn, siteCount),
+        // Liste daha yüklenmediyse "boş" deme.
+        browser = browserBlockState(serviceOn, sitesOn, loadedCount ?: 1),
         dnsOn = dnsOn,
     )
 
@@ -511,7 +541,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
                 Text("Tarayıcılarda engelle", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Listedeki siteler telefondaki tüm tarayıcılarda açılmaz, VPN açıkken de. " +
-                        "Bulunan tarayıcı: $browserCount.",
+                        "Bulunan tarayıcı: ${browserCount ?: "…"}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -529,7 +559,7 @@ private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
     }
 
     SectionTitle("Tüm uygulamalarda filtre")
-    PrivateDnsCard(tick)
+    PrivateDnsCard(net)
 
     SectionTitle("Tanılama")
     SiteDiagCard(tick)
