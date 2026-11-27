@@ -34,7 +34,13 @@ C2 kilidi VOCD 5.0'dan çıktı ve VOC2'ye taşındı. Kilit arada boşa düşme
    - **Erişilebilirlik servisi** → İndirilen uygulamalar → uygulama → Aç.
    - **Pil kısıtlaması** → Kaldır (Xiaomi'de "Kısıtlama yok").
    - **Otomatik başlatma** → uygulamayı aç.
+   - **Cihaz yöneticisi** → Etkinleştir. Etkinken uygulama, yönetici yetkisi kaldırılmadan ne
+     ana ekrandan ne ayarlardan silinebilir. Uygulama bu yetkiyle başka hiçbir şey yapmaz.
+     Android 13+ / HyperOS "kısıtlı ayar" derse yine ⋮ → **Kısıtlı ayarlara izin ver**.
 4. Xiaomi'de son uygulamalar ekranında uygulamayı aşağı çekip **kilitle** (asma kilit).
+
+Kurulum adımlarını VOCD ve VOC2 için ayrı ayrı yap: her uygulamanın kendi servisi ve kendi
+cihaz yöneticisi var.
 
 ## VOC2: hedef uygulama
 
@@ -46,13 +52,33 @@ Sekme sırası `C2LockService.java` içinde: `BLOCKED_TABS = {0, 2}` (0 = en sol
 
 ## Sıkı mod
 
-Açıkken ayarlarda uygulamanın kendi uygulama bilgisi, erişilebilirlik sayfası veya kaldırma
-penceresi açılırsa ana ekrana atar. Şifreyi girmek korumayı kapatmaz; yalnızca Ayarlar → Sıkı
-mod → **10 dk kapat** düğmesi kısa süre serbest bırakır ("Şimdi kilitle" ile erken bitirilebilir).
+Açıkken yalnızca dört ekran korunur, her biri uygulamanın kendisine ait olanı:
+
+1. uygulama bilgisi sayfası (durmaya zorla, kaldır, verileri temizle),
+2. erişilebilirlik servisinin ayrıntı sayfası (liste sayfası serbest),
+3. cihaz yöneticisini kaldırma ekranı,
+4. kurulum aracının kaldırma iletişim kutusu.
+
+Bu ekranlardan biri açılınca ekran bir karede kaplanır (dokunuşlar alttaki düğmelere ulaşmaz),
+ardından geri ve ana ekran tuşuna basılır. Diğer ayar sayfaları, pil ve bildirim ayarları,
+ana ekran ve son uygulamalar hiç taranmaz. Ekranlar sınıf adı, düğme kimlikleri ve
+uygulamanın kendi adı / açıklamasıyla tanınır; telefonun dili değişse de çalışır.
+
+Şifreyi girmek korumayı kapatmaz. Uygulamanın açtığı ayar ekranları da (pil, otomatik
+başlatma, bağlantılar) serbest süre açmaz. Yalnızca Ayarlar → Sıkı mod → **10 dk kapat**
+korumayı kısa süre kapatır ("Şimdi kilitle" ile erken bitirilebilir). Güncelleme kurulurken
+yalnızca kurulum aracının kendi güncelleme iletişim kutusu serbesttir.
+
+### Uygulamayı bilerek kaldırmak
+
+1. Uygulamada Ayarlar → Sıkı mod → **10 dk kapat**.
+2. Telefonun Ayarlar → Şifreler ve güvenlik (Xiaomi: Gizlilik) → **Cihaz yöneticisi
+   uygulamaları** → uygulama → Devre dışı bırak.
+3. Uygulamayı normal şekilde kaldır.
+
+Faz 3'te bu akış uygulamanın içine taşınacak ve gecikmeye bağlanacak.
 
 Gelecek fazlar (henüz yok):
-- **Faz 2 — Cihaz yöneticisi:** uygulama yönetici yetkisi kaldırılmadan silinemeyecek; koruma
-  yalnızca dört ekrana daralacak ve ana ekran taraması kalkacak.
 - **Faz 3 — Gecikmeli gevşetme:** engeli / sıkı modu kapatmak, site silmek ve geçici
   korumasızlık 24 saat sonra yürürlüğe girecek. Sıkılaştırmalar anında.
 - **Faz 5 — "Engeli test et":** engelin çalıştığını görmek için gerçek bir site açmaya gerek
@@ -62,7 +88,8 @@ Gelecek fazlar (henüz yok):
 ## Şifreyi kaybedersen
 
 Telefonu **Güvenli mod**da başlat (üçüncü parti erişilebilirlik servisleri çalışmaz),
-uygulamayı normal şekilde kaldır. Bu kaçış yolu bilerek bırakıldı.
+önce cihaz yöneticisini kapat (Ayarlar → Cihaz yöneticisi uygulamaları), sonra uygulamayı normal
+şekilde kaldır. Bu kaçış yolu bilerek bırakıldı.
 
 ## Derleme
 

@@ -91,11 +91,6 @@ public class C2LockService extends AccessibilityService {
     private long lastRedirectAt;
     /** Bekleyen yenilemenin çalışacağı an; daha erken isteyen olay onu öne çekebilir. */
     private long refreshDueAt;
-    /** Son sıkı mod taramasından beri pencere / iletişim kutusu değişti mi. */
-    private boolean windowStateChanged = true;
-    private long lastGuardScanAt;
-    /** Sıkı mod taramaları arası en kısa süre; kaldırma menüsü açılır açılmaz yakalansın. */
-    private static final long GUARD_MIN_MS = 150;
     /** Pencere kimliği → paket. İlgisiz uygulamaların ağacı her yenilemede istenmesin. */
     private final Map<Integer, String> windowPkg = new HashMap<>();
     /** Son okunan alt menü: sekme dilimleri (soldan sağa) ve güvenli sekme. Hızlı yönlendirme için. */
@@ -116,7 +111,6 @@ public class C2LockService extends AccessibilityService {
     private List<AccessibilityNodeInfo> lastTargetRoots = Collections.emptyList();
     private final List<AccessibilityWindowInfo> lastTargetInfos = new ArrayList<>();
     private long lastSlowLogAt;
-    private long guardMsThisRefresh;
     private long lastCoverLogAt;
     private long lastAutoDumpAt;
     /** Kaydedicinin "Kaydet / Bitti" düğmesi; servisle yaşar, servis kapanınca kaldırılır. */
@@ -153,6 +147,9 @@ public class C2LockService extends AccessibilityService {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         density = getResources().getDisplayMetrics().density;
         guard = new GuardEngine(this, handler);
+        guard.attach(wm);
+        // Yeni sürüm açıldıysa güncelleme için bekletilen kurulum aracı kuralı biter.
+        GuardEngine.endInstallerPause();
         // Güncelleme kurulduysa servis yeniden bağlanır: kurulum için açılan serbest süreyi kapat.
         Vault.endUpdateGraceIfAny(this);
         scheduleRefresh(0);
@@ -176,13 +173,10 @@ public class C2LockService extends AccessibilityService {
         }
         boolean stateChange = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED;
-        if (stateChange) windowStateChanged = true;
         long delay;
         String p = pkg != null ? pkg.toString() : null;
         if (p != null && isTarget(this, p)) {
             delay = 16;
-        } else if (p != null && GuardEngine.isGuarded(p) && Vault.isStrictActive(this)) {
-            delay = 40; // ana ekran / ayarlar / kaldırma ekranı: silme koruması gecikmesin
         } else if (targetInFront) {
             delay = 16; // C2 öndeyken klavye / gezinme çubuğu olayları da katmanın yerini etkiler
         } else if (stateChange) {
@@ -238,6 +232,7 @@ public class C2LockService extends AccessibilityService {
         refreshPending = false;
         placementCheckPending = false;
         handler.removeCallbacksAndMessages(null);
+        if (guard != null) guard.detach();
         removeOverlays();
         hideRecorderButton();
         shownRects = null;
@@ -249,13 +244,12 @@ public class C2LockService extends AccessibilityService {
     private void refresh() {
         long startedAt = SystemClock.uptimeMillis();
         lastRefreshAt = startedAt;
-        guardMsThisRefresh = 0;
         refreshInner();
         long took = SystemClock.uptimeMillis() - startedAt;
         if (took >= 120 && startedAt - lastSlowLogAt > 3000) {
             lastSlowLogAt = startedAt;
             EventLog.INSTANCE.log(this, EventLog.SLOW, foregroundPkg, null,
-                    "yenileme " + took + " ms (koruma " + guardMsThisRefresh + " ms)", null, "");
+                    "yenileme " + took + " ms", null, "");
         }
         statRefreshes++;
         flushRefreshStats(startedAt);
@@ -278,14 +272,6 @@ public class C2LockService extends AccessibilityService {
     }
 
     private void refreshInner() {
-        boolean strict = Vault.isStrictActive(this);
-        long nowMs = SystemClock.uptimeMillis();
-        // Sıkı mod ekranın tamamında metin arar: pencere değişince hemen, yoksa en sık 150 ms'de bir.
-        boolean guardNow = strict && (windowStateChanged || nowMs - lastGuardScanAt >= GUARD_MIN_MS);
-        if (guardNow) {
-            windowStateChanged = false;
-            lastGuardScanAt = nowMs;
-        }
         Rect ime = null;
         int navBarTop = Integer.MAX_VALUE;
         // Hedef uygulamanın tüm pencereleri: arama önerileri gibi açılır pencereler ana pencerenin
@@ -322,7 +308,7 @@ public class C2LockService extends AccessibilityService {
                 if (looksLikeNavigationBar(r)) navBarTop = Math.min(navBarTop, r.top);
             }
             String knownPkg = windowPkg.get(wi.getId());
-            if (knownPkg != null && !isInteresting(knownPkg, guardNow)) continue;
+            if (knownPkg != null && !isTarget(this, knownPkg)) continue;
             AccessibilityNodeInfo root = wi.getRoot();
             if (root == null) continue;
             CharSequence pkg = root.getPackageName();
@@ -339,14 +325,12 @@ public class C2LockService extends AccessibilityService {
                     targetInfos.add(wi);
                 }
             }
-            if (guardNow) guardMsThisRefresh += guard.timedGuard(root, pkg);
         }
 
         if (windows.isEmpty()) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return; // geçiş anı; mevcut durumu koru, heartbeat tekrar dener
             CharSequence pkg = root.getPackageName();
-            if (guardNow) guardMsThisRefresh += guard.timedGuard(root, pkg);
             if (isTarget(this, pkg)) {
                 Rect r = new Rect();
                 root.getBoundsInScreen(r);
@@ -356,7 +340,6 @@ public class C2LockService extends AccessibilityService {
             }
         }
 
-        guard.flushLauncherStats(nowMs);
 
         lastTargetRoots = targetRoots;
         lastTargetInfos.clear();
@@ -415,20 +398,11 @@ public class C2LockService extends AccessibilityService {
         }
     }
 
-    /** Bu pencerenin ağacını okumak gerekiyor mu: C2 ya da sıkı modun koruduğu ekran. */
-    private boolean isInteresting(String pkg, boolean guardNow) {
-        if (isTarget(this, pkg)) return true;
-        return guardNow && GuardEngine.isGuarded(pkg);
-    }
-
-    /** Pencere değişimi: sınıf adını sakla ve ilgili paketlerde günlüğe yaz. */
+    /** C2'nin pencere değişimi: sınıf adını sakla ve günlüğe yaz (ayar paketlerini GuardEngine yazar). */
     private void noteWindowClass(String pkg, CharSequence cls) {
-        guard.noteClass(pkg, cls);
-        boolean target = isTarget(this, pkg);
-        if (target) lastC2Class = cls != null ? cls.toString() : "";
-        if (target || GuardEngine.isGuarded(pkg) || GuardEngine.isInstaller(pkg)) {
-            EventLog.INSTANCE.window(this, pkg, cls);
-        }
+        if (!isTarget(this, pkg)) return;
+        lastC2Class = cls != null ? cls.toString() : "";
+        EventLog.INSTANCE.window(this, pkg, cls);
     }
 
     /**

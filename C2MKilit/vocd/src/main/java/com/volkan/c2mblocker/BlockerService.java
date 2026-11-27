@@ -96,11 +96,6 @@ public class BlockerService extends AccessibilityService {
     private boolean refreshPending;
     /** Bekleyen yenilemenin çalışacağı an; daha erken isteyen olay onu öne çekebilir. */
     private long refreshDueAt;
-    /** Son sıkı mod taramasından beri pencere / iletişim kutusu değişti mi. */
-    private boolean windowStateChanged = true;
-    private long lastGuardScanAt;
-    /** Sıkı mod taramaları arası en kısa süre; kaldırma menüsü açılır açılmaz yakalansın. */
-    private static final long GUARD_MIN_MS = 150;
     /** Pencere kimliği → paket. İlgisiz uygulamaların ağacı her yenilemede istenmesin. */
     private final Map<Integer, String> windowPkg = new HashMap<>();
 
@@ -141,7 +136,6 @@ public class BlockerService extends AccessibilityService {
     private String cachedIme;
     private long cachedImeAt = Long.MIN_VALUE / 2;
     private long lastSlowLogAt;
-    private long guardMsThisRefresh;
 
     /** Ayarlar ekranındaki "Son okunan adres" kartı için (maskeli). */
     public static volatile String siteDebug;
@@ -157,6 +151,9 @@ public class BlockerService extends AccessibilityService {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         density = getResources().getDisplayMetrics().density;
         guard = new GuardEngine(this, handler);
+        guard.attach(wm);
+        // Yeni sürüm açıldıysa güncelleme için bekletilen kurulum aracı kuralı biter.
+        GuardEngine.endInstallerPause();
         // Güncelleme kurulduysa servis yeniden bağlanır: kurulum için açılan serbest süreyi kapat.
         Vault.endUpdateGraceIfAny(this);
         // Site listesi (77 bin satır olabilir) arka planda yüklensin; bitince ekran yeniden taransın.
@@ -172,15 +169,12 @@ public class BlockerService extends AccessibilityService {
         statEvents++;
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null) {
             noteForeground(pkg.toString());
-            noteWindowClass(pkg.toString(), event.getClassName());
         }
         guard.onEvent(event);
         boolean stateChange = type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED;
-        if (stateChange) windowStateChanged = true;
-        // Her uygulamanın her olayında hızlı tarama yapmak ana ekranı ve son uygulamalar ekranını
-        // yavaşlatıyordu (sorgular o uygulamanın arayüz iş parçacığında çalışır; dokunuşlar
-        // kaçıyordu). Hızlı tarama yalnızca tarayıcılar ve açık bir engel katmanı için.
+        // Sıkı mod GuardEngine'de, kendi olay güdümlü taramasıyla (ayar ve kurulum paketleri).
+        // Burada yalnızca site engeli: tarayıcılar ve açık bir engel katmanı. Ana ekran hiç taranmaz.
         long delay;
         String p = pkg != null ? pkg.toString() : null;
         if (p != null && isBrowser(p)) {
@@ -193,8 +187,6 @@ public class BlockerService extends AccessibilityService {
                     && (event.getContentChangeTypes() & AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0);
             delay = urgent ? 16
                     : Math.max(16, lastRefreshAt + BROWSER_THROTTLE_MS - SystemClock.uptimeMillis());
-        } else if (p != null && GuardEngine.isGuarded(p) && Vault.isStrictActive(this)) {
-            delay = 40; // ana ekran / ayarlar / kaldırma ekranı: silme koruması gecikmesin
         } else if (siteBlockView != null) {
             delay = 16; // engel katmanı açık: başka uygulamaya geçilince hemen kalksın
         } else if (stateChange) {
@@ -248,13 +240,12 @@ public class BlockerService extends AccessibilityService {
     private void refresh() {
         long startedAt = SystemClock.uptimeMillis();
         lastRefreshAt = startedAt;
-        guardMsThisRefresh = 0;
         refreshInner();
         long took = SystemClock.uptimeMillis() - startedAt;
         if (took >= 120 && startedAt - lastSlowLogAt > 3000) {
             lastSlowLogAt = startedAt;
             EventLog.INSTANCE.log(this, EventLog.SLOW, foregroundPkg, null,
-                    "yenileme " + took + " ms (koruma " + guardMsThisRefresh + " ms)", null, "");
+                    "yenileme " + took + " ms", null, "");
         }
         statRefreshes++;
         if (browserSeen) statBrowserRefreshes++;
@@ -284,24 +275,21 @@ public class BlockerService extends AccessibilityService {
     private void shutdown() {
         refreshPending = false;
         handler.removeCallbacksAndMessages(null);
+        if (guard != null) guard.detach();
         removeSiteBlock();
     }
 
     // ---------------------------------------------------------------- ana döngü
 
     private void refreshInner() {
-        boolean strict = Vault.isStrictActive(this);
         boolean sites = SiteBlocklist.isEnabled(this);
-        long nowMs = SystemClock.uptimeMillis();
-        // Sıkı mod ekranın tamamında metin arar: pencere değişince hemen, yoksa en sık 150 ms'de bir.
-        boolean guardNow = strict && (windowStateChanged || nowMs - lastGuardScanAt >= GUARD_MIN_MS);
-        if (guardNow) {
-            windowStateChanged = false;
-            lastGuardScanAt = nowMs;
-        }
         browserSeen = false;
         siteEvaluated = false;
         siteHit = false;
+        if (!sites) {
+            updateSiteBlock(false);
+            return;
+        }
 
         List<AccessibilityWindowInfo> windows;
         try {
@@ -313,11 +301,11 @@ public class BlockerService extends AccessibilityService {
         // Bölünmüş ekranda tarayıcı aktif pencere olmayabilir; tüm pencerelere bak.
         for (AccessibilityWindowInfo wi : windows) {
             int type = wi.getType();
-            if (type != AccessibilityWindowInfo.TYPE_APPLICATION && type != AccessibilityWindowInfo.TYPE_SYSTEM) {
+            if (type != AccessibilityWindowInfo.TYPE_APPLICATION) {
                 continue;
             }
             String knownPkg = windowPkg.get(wi.getId());
-            if (knownPkg != null && !isInteresting(knownPkg, guardNow, sites)) continue;
+            if (knownPkg != null && !isInteresting(knownPkg, sites)) continue;
             AccessibilityNodeInfo root = wi.getRoot();
             if (root == null) continue;
             CharSequence pkg = root.getPackageName();
@@ -325,38 +313,26 @@ public class BlockerService extends AccessibilityService {
                 if (windowPkg.size() > 64) windowPkg.clear();
                 windowPkg.put(wi.getId(), pkg.toString());
             }
-            if (type == AccessibilityWindowInfo.TYPE_APPLICATION && sites) checkSite(root, pkg);
-            if (guardNow) guardMsThisRefresh += guard.timedGuard(root, pkg);
+            checkSite(root, pkg);
         }
 
         if (windows.isEmpty()) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return; // geçiş anı; mevcut durumu koru
             CharSequence pkg = root.getPackageName();
-            if (guardNow) guardMsThisRefresh += guard.timedGuard(root, pkg);
-            if (sites) checkSite(root, pkg);
+            checkSite(root, pkg);
         }
 
         updateSiteBlock(sites);
-        guard.flushLauncherStats(nowMs);
     }
 
-    /** Bu pencerenin ağacını okumak gerekiyor mu: tarayıcı ya da sıkı modun koruduğu ekran. */
-    private boolean isInteresting(String pkg, boolean guardNow, boolean sites) {
-        if (sites && isBrowser(pkg)) return true;
-        return guardNow && GuardEngine.isGuarded(pkg);
+    /** Bu pencerenin ağacını okumak gerekiyor mu: tarayıcı (sıkı mod GuardEngine'de). */
+    private boolean isInteresting(String pkg, boolean sites) {
+        return sites && isBrowser(pkg);
     }
 
     private boolean isBrowser(String pkg) {
         return BROWSERS.containsKey(pkg) || BrowserApps.isBrowser(this, pkg);
-    }
-
-    /** Pencere değişimi: sınıf adını sakla ve korunan paketlerde günlüğe yaz. */
-    private void noteWindowClass(String pkg, CharSequence cls) {
-        guard.noteClass(pkg, cls);
-        if (GuardEngine.isGuarded(pkg) || GuardEngine.isInstaller(pkg)) {
-            EventLog.INSTANCE.window(this, pkg, cls);
-        }
     }
 
     // ---------------------------------------------------------------- site engelleme

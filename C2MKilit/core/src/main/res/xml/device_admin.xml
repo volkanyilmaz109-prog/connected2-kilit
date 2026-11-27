@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android en az bir policy ister. force-lock hiç kullanılmaz; amaç yalnızca kaldırmayı
+     yönetici yetkisine bağlamak. -->
+<device-admin>
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

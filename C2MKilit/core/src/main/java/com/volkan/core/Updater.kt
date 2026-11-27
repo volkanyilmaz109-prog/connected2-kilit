@@ -230,7 +230,9 @@ object Updater {
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         Sys.markLeaving(LockPolicy.Reason.Install)
-        Vault.startUpdateGrace(ctx) // kurulum ekranı uygulamanın adını gösterir; yeni sürüm açılınca kapanır
+        // Sıkı mod serbest bırakılmaz; yalnızca kurulum aracı kuralı, kurulum aracından çıkılana
+        // (ya da 3 dk) kadar beklemede. Uygulama bilgisi ve diğer korunan ekranlar korunmaya devam eder.
+        GuardEngine.pauseInstallerForUpdate()
         ctx.startActivity(intent)
     }
 

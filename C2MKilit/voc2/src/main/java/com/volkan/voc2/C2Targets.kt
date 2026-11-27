@@ -1,7 +1,7 @@
 package com.volkan.voc2
 
 import android.content.Context
-import com.volkan.core.GuardEngine
+import com.volkan.core.GuardRules
 import com.volkan.core.Prefs
 
 /**
@@ -45,7 +45,7 @@ object C2Targets {
     fun isCandidate(pkg: String, ownPkg: String, imePkg: String?): Boolean {
         if (pkg.isEmpty() || pkg == ownPkg || pkg == imePkg) return false
         if (pkg == "android" || pkg == "com.android.systemui" || pkg.startsWith("com.volkan.")) return false
-        if (GuardEngine.isGuarded(pkg) || GuardEngine.isInstaller(pkg)) return false // ayarlar, ana ekran
+        if (GuardRules.isGuardedPkg(pkg) || GuardRules.isLauncher(pkg)) return false // ayarlar, kurulum, ana ekran
         val p = pkg.lowercase()
         return !p.contains("inputmethod") && !p.contains("keyboard") && !p.contains("recents")
     }

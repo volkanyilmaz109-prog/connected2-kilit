@@ -147,7 +147,7 @@ fun CoreApp(panel: @Composable (onLock: () -> Unit) -> Unit) {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         val leave = Sys.leave ?: return@LifecycleEventEffect
-        if (LockPolicy.lockOnStart(leave, SystemClock.elapsedRealtime(), Vault.graceRemainingMs(ctx))) {
+        if (LockPolicy.lockOnStart(leave, SystemClock.elapsedRealtime())) {
             setUnlocked(false)
         }
     }
@@ -470,6 +470,7 @@ fun SettingsTab(state: PanelState, diagnostics: @Composable () -> Unit) {
     val onLock = state.lock
     val ctx = LocalContext.current
     val batteryOk = remember(tick) { Sys.isIgnoringBattery(ctx) }
+    val adminOn = remember(tick) { Sys.isAdminActive(ctx) }
     var graceMs by remember(tick) { mutableStateOf(Vault.graceRemainingMs(ctx)) }
     var showNewPassword by remember { mutableStateOf(false) }
 
@@ -508,7 +509,21 @@ fun SettingsTab(state: PanelState, diagnostics: @Composable () -> Unit) {
             ok = if (serviceOn) true else null,
             detail = if (serviceOn) "İzin verilmiş" else "Servis gri ise ⋮ menüsünden izin ver",
             action = "Uygulama bilgisi",
-            onClick = { Sys.openAppInfo(ctx) },
+            // Yalnızca kurulumda gerekir; servis açıkken uygulama bilgisi sıkı modda korunur.
+            onClick = { if (!serviceOn) Sys.openAppInfo(ctx) },
+        )
+        RowDivider()
+        ChecklistRow(
+            icon = Icons.Rounded.Shield,
+            title = "Cihaz yöneticisi",
+            ok = adminOn,
+            detail = if (adminOn) "Açık: uygulama yönetici yetkisi kaldırılmadan silinemez"
+            else "Kapalı: uygulama ana ekrandan ya da ayarlardan silinebilir",
+            action = "Aç",
+            onClick = {
+                if (!adminOn) Sys.openAddAdmin(ctx)
+                else Toast.makeText(ctx, "Kapatmak için önce sıkı modda korumayı kısa süre kapat", Toast.LENGTH_LONG).show()
+            },
         )
     }
 

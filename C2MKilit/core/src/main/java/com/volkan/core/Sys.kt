@@ -1,5 +1,6 @@
 package com.volkan.core
 
+import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -39,6 +40,25 @@ object Sys {
         return enabled.contains(cn.flattenToString()) || enabled.contains(cn.flattenToShortString())
     }
 
+    /** Bu uygulamanın cihaz yöneticisi etkin mi. */
+    fun isAdminActive(ctx: Context): Boolean = try {
+        ctx.getSystemService(DevicePolicyManager::class.java)
+            ?.isAdminActive(ComponentName(ctx, GuardAdminReceiver::class.java)) == true
+    } catch (e: RuntimeException) {
+        false
+    }
+
+    /** Cihaz yöneticisini etkinleştirme ekranı (kaldırmayı sistemde yönetici yetkisine bağlar). */
+    fun openAddAdmin(ctx: Context): Boolean {
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ComponentName(ctx, GuardAdminReceiver::class.java))
+            .putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                ctx.getString(R.string.core_admin_explanation, ctx.getString(R.string.app_name)),
+            )
+        return open(ctx, intent)
+    }
+
     fun isIgnoringBattery(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) == true
 
@@ -63,10 +83,14 @@ object Sys {
         }
     }
 
-    /** Uygulamanın kendi açtığı bir ayar ekranı: kısa serbest süre ve geçici çıkış (LockPolicy). */
+    /**
+     * Uygulamanın kendi açtığı bir ekran (ayar, bağlantı): panel dönüşte hemen kilitlenmesin
+     * (LockPolicy). Sıkı mod için serbest süre AÇMAZ: koruma yalnızca dört ekrana bakar ve
+     * bunların hiçbiri buradan korumasız açılmaz. Erişilebilirlik ve "kısıtlı ayarlar" yalnızca
+     * servis kapalıyken (kurulumda) gerekir; o sırada koruma zaten çalışmıyor.
+     */
     fun open(ctx: Context, intent: Intent): Boolean = try {
         markLeaving(LockPolicy.Reason.Settings)
-        Vault.extendGrace(ctx, Vault.SETTINGS_GRACE_MS) // uygulamanın açtığı ayar ekranını sıkı mod engellemesin
         ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (e: RuntimeException) {

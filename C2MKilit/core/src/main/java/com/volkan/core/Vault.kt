@@ -20,10 +20,6 @@ object Vault {
     private const val FREE_ATTEMPTS = 5
     /** "Korumayı 10 dk kapat" düğmesi. */
     const val GRACE_MS = 10 * 60_000L
-    /** Uygulamanın kendi açtığı ayar ekranı (pil, otomatik başlatma...) için. */
-    const val SETTINGS_GRACE_MS = 3 * 60_000L
-    /** Güncelleme kurulumu için; yeni sürüm başlayınca hemen kapanır. */
-    const val UPDATE_GRACE_MS = 3 * 60_000L
 
     private val random = SecureRandom()
 
@@ -67,8 +63,8 @@ object Vault {
             .putInt(Prefs.KEY_FAILS, 0)
             .putLong(Prefs.KEY_LOCK_UNTIL, 0)
             .apply()
-        // Şifreyi girmek silme korumasını kendiliğinden kapatmaz. Ayarlar sekmesindeki
-        // "Korumayı 10 dk kapat" ya da uygulamanın açtığı ayar ekranları kısa süreli serbest bırakır.
+        // Şifreyi girmek silme korumasını kendiliğinden kapatmaz. Yalnızca Ayarlar sekmesindeki
+        // "10 dk kapat" kısa süre serbest bırakır.
     }
 
     fun registerFailure(ctx: Context) {
@@ -97,11 +93,6 @@ object Vault {
         p.edit().putLong(Prefs.KEY_GRACE_UNTIL, until).apply()
     }
 
-    fun startUpdateGrace(ctx: Context) {
-        extendGrace(ctx, UPDATE_GRACE_MS)
-        prefs(ctx).edit().putBoolean(Prefs.KEY_UPDATE_GRACE, true).apply()
-    }
-
     fun endGrace(ctx: Context) {
         prefs(ctx).edit()
             .putLong(Prefs.KEY_GRACE_UNTIL, 0)
@@ -124,7 +115,10 @@ object Vault {
             System.currentTimeMillis() > p.getLong(Prefs.KEY_GRACE_UNTIL, 0)
     }
 
-    /** Servis bağlanınca: güncelleme kurulduysa kurulum için açılan serbest süreyi kapat. */
+    /**
+     * Servis bağlanınca: 5.0-faz0 ve öncesi güncelleme kurulumu için serbest süre açıyordu;
+     * o bayrak kaldıysa süreyi kapat. Yeni sürümler serbest süre açmaz (GuardEngine.pauseInstallerForUpdate).
+     */
     @JvmStatic
     fun endUpdateGraceIfAny(ctx: Context) {
         val p = prefs(ctx)
