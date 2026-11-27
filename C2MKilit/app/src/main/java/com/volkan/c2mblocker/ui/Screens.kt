@@ -1,5 +1,9 @@
 package com.volkan.c2mblocker.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -108,6 +112,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Public
 import com.volkan.c2mblocker.BuildConfig
+import com.volkan.c2mblocker.LockPolicy
 import com.volkan.c2mblocker.SiteBlocklist
 import com.volkan.c2mblocker.Sys
 import com.volkan.c2mblocker.Vault
@@ -119,15 +124,35 @@ private enum class Screen { Setup, Locked, Dashboard, Sites }
 fun C2MApp() {
     val ctx = LocalContext.current
     var hasPassword by remember { mutableStateOf(Vault.hasPassword(ctx)) }
-    var unlocked by rememberSaveable { mutableStateOf(false) }
+    // Açık durum, sürecin kimliğiyle kaydedilir: ekran dönünce açık kalır, süreç öldürülüp
+    // geri yüklenince (kimlik değişir) kilitli açılır.
+    var unlockedIn by rememberSaveable { mutableStateOf<String?>(null) }
+    val unlocked = unlockedIn == Sys.processToken
+    fun setUnlocked(on: Boolean) { unlockedIn = if (on) Sys.processToken else null }
     var sitesOpen by rememberSaveable { mutableStateOf(false) }
 
-    // Uygulamadan çıkınca (kendi açtığımız ayar ekranları hariç) hemen kilitlen.
+    // Uygulamadan çıkınca hemen kilitlen. Ekran dönmesi gibi yapılandırma değişimleri ve
+    // VOCD'nin kendi açtığı ekranlar (ayar, dosya seçici, paylaşım) kilitlemez: LockPolicy.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (Sys.leavingTemporarily) Sys.leavingTemporarily = false else unlocked = false
+        val changing = ctx.findActivity()?.isChangingConfigurations == true
+        if (LockPolicy.lockOnStop(changing, Sys.leave)) setUnlocked(false)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        if (unlocked && Vault.graceRemainingMs(ctx) == 0L) unlocked = false
+        val leave = Sys.leave ?: return@LifecycleEventEffect
+        if (LockPolicy.lockOnStart(leave, SystemClock.elapsedRealtime(), Vault.graceRemainingMs(ctx))) {
+            setUnlocked(false)
+        }
+    }
+    // Geçici çıkış dönüşte biter. Yarı saydam ekranlar (paylaşım sayfası) ON_STOP üretmeyebilir;
+    // bu yüzden ON_RESUME'da da temizlenir, sonraki gerçek çıkış kilitlesin.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Sys.leave = null }
+
+    // Ekran yaşamından bağımsız işlerin (içe aktarma) sonucu: panel açıkken göster.
+    val pending = SiteJobs.result
+    LaunchedEffect(unlocked, pending) {
+        if (unlocked && pending != null) {
+            SiteJobs.takeResult()?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+        }
     }
 
     val screen = when {
@@ -144,9 +169,9 @@ fun C2MApp() {
             label = "screen",
         ) { s ->
             when (s) {
-                Screen.Setup -> SetupScreen(onDone = { hasPassword = true; unlocked = true })
-                Screen.Locked -> LockScreen(onUnlock = { unlocked = true })
-                Screen.Dashboard -> DashboardScreen(onLock = { unlocked = false }, onOpenSites = { sitesOpen = true })
+                Screen.Setup -> SetupScreen(onDone = { hasPassword = true; setUnlocked(true) })
+                Screen.Locked -> LockScreen(onUnlock = { setUnlocked(true) })
+                Screen.Dashboard -> DashboardScreen(onLock = { setUnlocked(false) }, onOpenSites = { sitesOpen = true })
                 Screen.Sites -> SitesScreen(onBack = { sitesOpen = false })
             }
         }
@@ -420,7 +445,7 @@ private fun DashboardScreen(onLock: () -> Unit, onOpenSites: () -> Unit) {
                 }
                 when (t) {
                     Tab.App -> AppTab(serviceOn = serviceOn, strict = strict)
-                    Tab.Sites -> SitesTab(tick = tick, onOpenSites = onOpenSites)
+                    Tab.Sites -> SitesTab(tick = tick, serviceOn = serviceOn, onOpenSites = onOpenSites)
                     Tab.Settings -> SettingsTab(
                         tick = tick,
                         serviceOn = serviceOn,
@@ -452,7 +477,7 @@ private fun AppTab(serviceOn: Boolean, strict: Boolean) {
 
 /** Site engelleme: tarayıcı kontrolü, engelli liste ve sistem genelinde DNS filtresi. */
 @Composable
-private fun SitesTab(tick: Int, onOpenSites: () -> Unit) {
+private fun SitesTab(tick: Int, serviceOn: Boolean, onOpenSites: () -> Unit) {
     val ctx = LocalContext.current
     val siteCount = remember(tick) { SiteBlocklist.all(ctx).size }
     val siteBlocks = remember(tick) { SiteBlocklist.blockCount(ctx) }
@@ -460,7 +485,12 @@ private fun SitesTab(tick: Int, onOpenSites: () -> Unit) {
     val dnsOn = remember(tick) { Sys.privateDnsHost(ctx) != null }
     val browserCount = remember(tick) { com.volkan.c2mblocker.BrowserApps.packages(ctx).size }
 
-    SitesHero(siteCount = siteCount, blockCount = siteBlocks, browserOn = sitesOn, dnsOn = dnsOn)
+    SitesHero(
+        siteCount = siteCount,
+        blockCount = siteBlocks,
+        browser = browserBlockState(serviceOn, sitesOn, siteCount),
+        dnsOn = dnsOn,
+    )
 
     SectionTitle("Tarayıcı")
     SectionCard {
@@ -612,7 +642,8 @@ private fun StrictCard(
             Column(Modifier.weight(1f)) {
                 Text("Ayarları koru", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Kilitliyken VOCD'nin uygulama bilgisi, erişilebilirlik sayfası ve kaldırma ekranı açılmaz.",
+                    "Açıkken VOCD'nin uygulama bilgisi, erişilebilirlik sayfası ve kaldırma ekranı açılmaz. " +
+                        "Şifreyi girmek korumayı kapatmaz.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -855,6 +886,15 @@ internal fun ActionRow(icon: ImageVector, title: String, detail: String, onClick
         }
         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+internal fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
 }
 
 private fun formatMs(ms: Long): String {

@@ -33,6 +33,21 @@ object Updater {
             .takeWhile { it.isNotEmpty() }
             .map { it.toInt() }
 
+    /**
+     * Sayısal kısımdan sonraki ön sürüm eki: "5.0-faz0" → "faz0", "v3.2" → "". Semver'deki
+     * "+derleme" bilgisi karşılaştırmaya girmez.
+     */
+    internal fun preRelease(v: String): String {
+        val s = v.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        var i = 0
+        while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+        return s.substring(i).trimStart('-', '_', '.').lowercase()
+    }
+
+    /**
+     * Semver gibi: önce sayılar; sayılar aynıysa eki olan sürüm eksizden eskidir
+     * ("5.0-faz0" < "5.0"), iki ek de varsa doğal sırayla karşılaştırılır ("faz9" < "faz10").
+     */
     internal fun isNewer(tag: String, current: String): Boolean {
         val a = versionParts(tag)
         val b = versionParts(current)
@@ -42,7 +57,31 @@ object Updater {
             val y = b.getOrElse(i) { 0 }
             if (x != y) return x > y
         }
-        return false
+        val pa = preRelease(tag)
+        val pb = preRelease(current)
+        return when {
+            pa.isEmpty() -> pb.isNotEmpty()
+            pb.isEmpty() -> false
+            else -> naturalCompare(pa, pb) > 0
+        }
+    }
+
+    /** Rakam dizileri sayı olarak, geri kalanı metin olarak karşılaştırılır. */
+    internal fun naturalCompare(a: String, b: String): Int {
+        val ra = Regex("\\d+|\\D+").findAll(a).map { it.value }.toList()
+        val rb = Regex("\\d+|\\D+").findAll(b).map { it.value }.toList()
+        for (i in 0 until minOf(ra.size, rb.size)) {
+            val x = ra[i]
+            val y = rb[i]
+            val c = if (x[0].isDigit() && y[0].isDigit()) {
+                x.trimStart('0').length.compareTo(y.trimStart('0').length)
+                    .takeIf { it != 0 } ?: x.trimStart('0').compareTo(y.trimStart('0'))
+            } else {
+                x.compareTo(y)
+            }
+            if (c != 0) return c
+        }
+        return ra.size.compareTo(rb.size)
     }
 
     /** Arka plan thread'inde çağır. Yayınlanmış sürüm yoksa null. */
@@ -136,7 +175,7 @@ object Updater {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        Sys.leavingTemporarily = true
+        Sys.markLeaving(LockPolicy.Reason.Install)
         Vault.startUpdateGrace(ctx) // kurulum ekranı VOCD'nin adını gösterir; yeni sürüm açılınca kapanır
         ctx.startActivity(intent)
     }

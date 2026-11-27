@@ -46,7 +46,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,51 +56,35 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.volkan.c2mblocker.LockPolicy
 import com.volkan.c2mblocker.SiteBlocklist
 import com.volkan.c2mblocker.Sys
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class SitesDialog { None, Paste, Download, ClearAll }
 
+/** Bundan uzun yapıştırma metni alanda gösterilmez, yalnızca satır sayısı yazılır. */
+private const val PASTE_FIELD_LIMIT = 100_000
+
 @Composable
 fun SitesScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var single by rememberSaveable { mutableStateOf("") }
     var dialog by rememberSaveable { mutableStateOf(SitesDialog.None) }
-    var busy by remember { mutableStateOf<String?>(null) }
+    val busy = SiteJobs.busy
 
-    val sites by produceState(initialValue = emptyList<String>(), version) {
+    val sites by produceState(initialValue = emptyList<String>(), version, SiteJobs.generation) {
         value = withContext(Dispatchers.Default) { SiteBlocklist.sorted(ctx) }
     }
     val q = query.trim().lowercase()
     val shown = remember(sites, q) { if (q.isEmpty()) sites else sites.filter { it.contains(q) } }
 
-    /** Metni arka planda ayrıştırıp listeye ekler; [load] dosya/ağ okuması yapabilir. */
-    fun importSites(label: String, single: Boolean = false, load: () -> String) {
-        if (busy != null) return
-        busy = label
-        scope.launch {
-            val message = try {
-                val (found, added) = withContext(Dispatchers.IO) {
-                    val raw = load()
-                    val parsed = if (single) SiteBlocklist.parseSingle(raw) else SiteBlocklist.parse(raw)
-                    parsed.size to SiteBlocklist.add(ctx, parsed)
-                }
-                if (found == 0) "Listede geçerli site bulunamadı"
-                else "%,d site okundu, %,d yeni site eklendi".format(found, added)
-            } catch (e: Exception) {
-                "Yüklenemedi: ${e.message ?: e.javaClass.simpleName}"
-            }
-            busy = null
-            version++
-            Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
-        }
-    }
+    /** Sonuç ekran dönse ya da panel kilitlense de kaybolmaz (SiteJobs). */
+    fun importSites(label: String, single: Boolean = false, load: () -> String) =
+        SiteJobs.import(ctx, label, single, load)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importSites("Dosya okunuyor…") { SiteBlocklist.readUri(ctx, uri) }
@@ -175,8 +158,14 @@ fun SitesScreen(onBack: () -> Unit) {
                 }
                 RowDivider()
                 ActionRow(Icons.Rounded.FileOpen, "Dosyadan içe aktar", ".txt, hosts veya adblock listesi") {
-                    Sys.leavingTemporarily = true // dosya seçiciye gidince uygulama kilitlenmesin
-                    picker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                    // Dosya seçiciye gidince panel kilitlenmesin (kısa süre sınırı: LockPolicy).
+                    Sys.markLeaving(LockPolicy.Reason.Picker)
+                    try {
+                        picker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                    } catch (e: RuntimeException) {
+                        Sys.leave = null
+                        Toast.makeText(ctx, "Dosya seçici açılamadı", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 RowDivider()
                 ActionRow(Icons.Rounded.CloudDownload, "İnternetten liste indir", "Hazır listeler veya kendi bağlantın") {
@@ -317,23 +306,36 @@ private fun SectionTitleInline(text: String, modifier: Modifier) {
 @Composable
 private fun PasteDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
     val ctx = LocalContext.current
-    var text by rememberSaveable { mutableStateOf("") }
+    // Kayıtlı duruma (rememberSaveable) yazılmaz: birkaç MB'lık bir liste Android'in ~1 MB'lık
+    // durum sınırını aşıp uygulamayı TransactionTooLargeException ile çökertiyordu.
+    var text by remember { mutableStateOf("") }
+    val big = text.length > PASTE_FIELD_LIMIT
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
         title = { Text("Liste yapıştır") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    placeholder = { Text("ornek.com\nhttps://site.net/sayfa\n0.0.0.0 reklam.org") },
-                    minLines = 6,
-                    maxLines = 10,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (big) {
+                    // Çok büyük metin alanda gösterilmez; metin alanı bu boyutta çok yavaşlıyor.
+                    val lines = remember(text) { text.lineSequence().count { it.isNotBlank() } }
+                    Text(
+                        "%,d satır yapıştırıldı".format(lines),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    TextButton(onClick = { text = "" }) { Text("Temizle") }
+                } else {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        placeholder = { Text("ornek.com\nhttps://site.net/sayfa\n0.0.0.0 reklam.org") },
+                        minLines = 6,
+                        maxLines = 10,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 TextButton(onClick = { Sys.pasteText(ctx)?.let { text = it } }) {
                     Icon(Icons.Rounded.ContentPaste, contentDescription = null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))

@@ -112,19 +112,56 @@ internal fun StatusHero(serviceOn: Boolean, strict: Boolean) {
     }
 }
 
+/** Tarayıcı engelinin gerçek durumu: servis, anahtar ve listenin üçü birlikte. */
+internal enum class BrowserBlock { Active, ServiceOff, SwitchOff, EmptyList }
+
+internal fun browserBlockState(serviceOn: Boolean, switchOn: Boolean, siteCount: Int): BrowserBlock = when {
+    !serviceOn -> BrowserBlock.ServiceOff
+    !switchOn -> BrowserBlock.SwitchOff
+    siteCount == 0 -> BrowserBlock.EmptyList
+    else -> BrowserBlock.Active
+}
+
 @Composable
-internal fun SitesHero(siteCount: Int, blockCount: Int, browserOn: Boolean, dnsOn: Boolean) {
-    HeroCard(if (browserOn || dnsOn) Brand.active else Brand.alert) {
-        HeroIcon(Icons.Rounded.Public)
+internal fun SitesHero(siteCount: Int, blockCount: Int, browser: BrowserBlock, dnsOn: Boolean) {
+    // Servis kapalıyken tarayıcı engeli hiç çalışmaz: kart kırmızı olur ve nedenini yazar.
+    val ok = browser != BrowserBlock.ServiceOff && (browser == BrowserBlock.Active || dnsOn)
+    HeroCard(if (ok) Brand.active else Brand.alert) {
+        HeroIcon(if (ok) Icons.Rounded.Public else Icons.Rounded.GppBad)
+        when (browser) {
+            BrowserBlock.ServiceOff -> HeroWarning(
+                "Servis kapalı — engel çalışmıyor",
+                "Erişilebilirlik servisi kapalıyken tarayıcılarda site engellenmez. Ayarlar sekmesinden aç.",
+            )
+            BrowserBlock.EmptyList -> HeroWarning(
+                "Liste boş",
+                "Engellenecek site yok. Aşağıdaki \"Engelli siteler\" bölümünden ekle.",
+            )
+            else -> Unit
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             HeroStat("%,d".format(siteCount), "engelli site")
             HeroStat("%,d".format(blockCount), "kez engellendi")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HeroPill(if (browserOn) "Tarayıcı açık" else "Tarayıcı kapalı", Icons.Rounded.Public)
+            HeroPill(
+                when (browser) {
+                    BrowserBlock.Active -> "Tarayıcı açık"
+                    BrowserBlock.ServiceOff -> "Tarayıcı: servis kapalı"
+                    BrowserBlock.SwitchOff -> "Tarayıcı kapalı"
+                    BrowserBlock.EmptyList -> "Tarayıcı: liste boş"
+                },
+                Icons.Rounded.Public,
+            )
             HeroPill(if (dnsOn) "Özel DNS açık" else "Özel DNS kapalı", Icons.Rounded.Dns)
         }
     }
+}
+
+@Composable
+private fun HeroWarning(title: String, detail: String) {
+    Text(title, style = MaterialTheme.typography.titleLarge, color = Brand.OnHero)
+    Text(detail, style = MaterialTheme.typography.bodyMedium, color = Brand.OnHeroMuted)
 }
 
 @Composable

@@ -18,7 +18,7 @@ android {
         minSdk 26
         targetSdk 34
         // Her güncellemede versionCode'u bir artır; telefondaki sürümün üstüne kurulur.
-        versionCode 15
+        versionCode 16
         versionName '5.0-faz0'
     }
 

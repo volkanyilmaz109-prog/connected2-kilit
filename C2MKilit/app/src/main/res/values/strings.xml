@@ -4,5 +4,5 @@
     <string name="service_description">connected2.me açıkken Keşfet ve Shuffle sekmelerinin üstüne kilit koyar, bu ekranlara girildiğinde Sohbet sekmesine geri döndürür ve tarayıcılarda engellediğin siteleri kapatır. Ekran içeriği yalnızca bunun için cihazda okunur, hiçbir yere gönderilmez.</string>
     <!-- service_description içinden benzersiz bir parça: erişilebilirlik ayar sayfasını tanımak için -->
     <string name="guard_marker">Keşfet ve Shuffle sekmelerinin</string>
-    <string name="guard_toast">Sıkı mod: önce VOCD\'yi açıp şifreni gir.</string>
+    <string name="guard_toast">Sıkı mod bu ekranı koruyor. Değiştirmek için VOCD → Ayarlar → Sıkı mod\'dan korumayı kısa süre kapat.</string>
 </resources>

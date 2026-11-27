@@ -910,7 +910,7 @@ public class BlockerService extends AccessibilityService {
                     siteEvaluated = true;
                     String host = blockedHostIn(n, dbg, id);
                     if (host != null) {
-                        recordSiteDebug(dbg.append("\n→ engellendi: ").append(host));
+                        recordSiteDebug(dbg.append("\n→ engellendi: ").append(EventLog.INSTANCE.maskHost(host)));
                         blockSite(root, pkg, host);
                         return;
                     }
@@ -927,7 +927,7 @@ public class BlockerService extends AccessibilityService {
         siteEvaluated = true;
         String host = scanForBlockedHost(root, dbg);
         if (host != null) {
-            recordSiteDebug(dbg.append("\n→ engellendi: ").append(host));
+            recordSiteDebug(dbg.append("\n→ engellendi: ").append(EventLog.INSTANCE.maskHost(host)));
             blockSite(root, pkg, host);
         } else {
             recordSiteDebug(dbg.append("\n→ listede eşleşme yok"));
@@ -936,7 +936,8 @@ public class BlockerService extends AccessibilityService {
 
     /**
      * Görünümün metni (ya da açıklaması) listedeki bir siteyse alan adını döndürür.
-     * Tanılama için ne okunduğunu dbg'ye yazar.
+     * Tanılama için ne okunduğunu dbg'ye yazar. Tanılama kartı da olay günlüğü gibi adresi
+     * açık yazmaz (bir hatırlatıcıya dönüşmesin): yalnızca yapısal bilgi ve maskeli metin.
      */
     private String blockedHostIn(AccessibilityNodeInfo n, StringBuilder dbg, String label) {
         CharSequence[] texts = {n.getText(), n.getContentDescription()};
@@ -945,8 +946,7 @@ public class BlockerService extends AccessibilityService {
             if (text == null || text.length() == 0) continue;
             String raw = text.toString();
             String host = SiteBlocklist.hostOf(raw);
-            dbg.append("\n").append(label).append(": \"")
-                    .append(raw.length() > 60 ? raw.substring(0, 60) + "…" : raw).append("\"");
+            dbg.append("\n").append(label).append(": \"").append(EventLog.INSTANCE.mask(raw)).append("\"");
             if (focused) {
                 dbg.append(" (yazılıyor, atlandı)");
                 return null; // kullanıcı adres çubuğuna yazıyor; sayfa açılınca yakalarız
@@ -956,7 +956,7 @@ public class BlockerService extends AccessibilityService {
                 continue;
             }
             if (SiteBlocklist.match(this, host) != null) return host;
-            dbg.append(" → ").append(host).append(" listede yok");
+            dbg.append(" → site (").append(EventLog.INSTANCE.maskHost(host)).append("), listede yok");
         }
         return null;
     }

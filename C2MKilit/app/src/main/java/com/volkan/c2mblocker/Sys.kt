@@ -11,14 +11,28 @@ import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 
 /** Sistem ayarları, izin durumları ve pano işlemleri. */
 object Sys {
-    /** Uygulama kendi açtığı bir ayar ekranına veya dosya seçiciye geçerken kilitlenmesin diye. */
+    /**
+     * VOCD'nin kendi açtığı bir ekrana (ayar, dosya seçici, paylaşım) geçici çıkış: nedeni ve
+     * zamanı. Panel dönüşte buna bakarak kilitlenip kilitlenmeyeceğine karar verir (LockPolicy).
+     */
     @Volatile
-    var leavingTemporarily = false
+    var leave: LockPolicy.Leave? = null
+
+    fun markLeaving(reason: LockPolicy.Reason) {
+        leave = LockPolicy.Leave(reason, SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Bu süreç için rastgele bir kimlik. Panelin "açık" durumu bununla kaydedilir: süreç
+     * öldürülüp etkinlik geri yüklenirse kimlik tutmaz ve panel kilitli açılır.
+     */
+    val processToken: String = java.util.UUID.randomUUID().toString()
 
     fun isServiceEnabled(ctx: Context): Boolean {
         val enabled = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
@@ -52,12 +66,12 @@ object Sys {
     }
 
     private fun open(ctx: Context, intent: Intent): Boolean = try {
-        leavingTemporarily = true
+        markLeaving(LockPolicy.Reason.Settings)
         Vault.extendGrace(ctx, Vault.SETTINGS_GRACE_MS) // VOCD'nin açtığı ayar ekranını sıkı mod engellemesin
         ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (e: RuntimeException) {
-        leavingTemporarily = false
+        leave = null
         false
     }
 
@@ -103,7 +117,7 @@ object Sys {
 
     /**
      * Uygulama klasöründeki bir metin dosyasını Android'in paylaşım sayfasıyla paylaş. Serbest
-     * süre açmaz; dönünce uygulama kilitliyse şifre yeniden istenir.
+     * süre açmaz (sıkı mod korumayı sürdürür); paylaşımdan kısa sürede dönülürse panel açık kalır.
      */
     fun shareFile(ctx: Context, file: java.io.File, title: String) {
         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".updates", file)
@@ -114,8 +128,10 @@ object Sys {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri(title, uri)
         try {
+            markLeaving(LockPolicy.Reason.Share)
             ctx.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: RuntimeException) {
+            leave = null
             Toast.makeText(ctx, "Paylaşım açılamadı", Toast.LENGTH_SHORT).show()
         }
     }
