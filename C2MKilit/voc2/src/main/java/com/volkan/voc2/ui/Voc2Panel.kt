@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -44,14 +42,22 @@ import com.volkan.core.ui.EventLogCard
 import com.volkan.core.ui.HeroCard
 import com.volkan.core.ui.HeroIcon
 import com.volkan.core.ui.HeroPill
-import com.volkan.core.ui.InfoRow
 import com.volkan.core.ui.RowDivider
 import com.volkan.core.ui.SectionCard
 import com.volkan.core.ui.SectionTitle
 import com.volkan.core.ui.SettingsTab
 import com.volkan.core.ui.TabSpec
 import com.volkan.core.ui.requestRelax
+import com.volkan.voc2.C2Rules
 import com.volkan.voc2.C2Targets
+import com.volkan.core.Commitments
+import com.volkan.core.ui.IconBadge
+import com.volkan.core.ui.pendingStatus
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.Role
 
 private val TABS = listOf(
     TabSpec("C2 Kilidi", Icons.Rounded.Shield),
@@ -63,7 +69,7 @@ private val TABS = listOf(
 fun Voc2Panel(onLock: () -> Unit) {
     DashboardScaffold(TABS, onLock) { tab, state ->
         when (tab) {
-            0 -> AppTab(serviceOn = state.serviceOn, strict = state.strict)
+            0 -> AppTab(tick = state.tick, serviceOn = state.serviceOn, strict = state.strict)
             else -> SettingsTab(state) {
                 EventLogCard(state.tick) { C2RecorderSection(state.tick) }
             }
@@ -73,15 +79,11 @@ fun Voc2Panel(onLock: () -> Unit) {
 
 /** connected2.me sekme kilidi: durum, kilitlenen sekmeler ve hedef paket. */
 @Composable
-private fun AppTab(serviceOn: Boolean, strict: Boolean) {
+private fun AppTab(tick: Int, serviceOn: Boolean, strict: Boolean) {
     StatusHero(serviceOn = serviceOn, strict = strict)
 
-    SectionTitle("Kilitli sekmeler")
-    SectionCard {
-        InfoRow(Icons.Rounded.Explore, "Keşfet", "Dokunma engellenir")
-        RowDivider()
-        InfoRow(Icons.Rounded.Shuffle, "Shuffle ve arama", "Dokunma engellenir, açılırsa Sohbet'e döner")
-    }
+    SectionTitle("Ekranlar")
+    ScreensCard(tick)
 
     SectionTitle("Hedef uygulama")
     TargetCard()
@@ -97,7 +99,7 @@ private fun StatusHero(serviceOn: Boolean, strict: Boolean) {
             color = Brand.OnHero,
         )
         Text(
-            if (serviceOn) "connected2.me'de Keşfet ve Shuffle kilitli."
+            if (serviceOn) "connected2.me'de izinli olmayan ekranlar kapalı."
             else "Erişilebilirlik servisini açmadan kilit çalışmaz. Ayarlar sekmesinden aç.",
             style = MaterialTheme.typography.bodyLarge,
             color = Brand.OnHeroMuted,
@@ -172,5 +174,76 @@ private fun TargetCard() {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("Kaydet") }
         }
+    }
+}
+
+/**
+ * İzinli ekran modeli: her ekran açık ya da kapalı. Kapalı ekran görünür olduğu sürece C2'nin
+ * tamamı örtülür. Bir ekranı açmak bekleme süresinden sonra, kapatmak anında.
+ */
+@Composable
+private fun ScreensCard(tick: Int) {
+    val ctx = LocalContext.current
+    var version by remember { mutableIntStateOf(0) }
+    val rules = remember { C2Rules.load(ctx) }
+    val allowed = remember(tick, version) { C2Rules.userAllowed(ctx) }
+    val blocked = remember(tick, version) { C2Rules.userBlocked(ctx) }
+    val pending = remember(tick, version) { Commitments.list(ctx).filter { it.kind == C2Rules.KIND_SCREEN_ALLOW } }
+
+    SectionCard {
+        rules.rules.filterNot { it.hidden }.forEachIndexed { i, rule ->
+            if (i > 0) RowDivider()
+            val open = C2Rules.isAllowed(rule, allowed, blocked)
+            val p = pending.firstOrNull { it.arg == rule.name }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = open,
+                        onValueChange = { on ->
+                            if (on) {
+                                requestRelax(ctx, C2Rules.KIND_SCREEN_ALLOW, rule.name, "Ekranı aç: ${rule.label}")
+                            } else {
+                                C2Rules.block(ctx, rule.name)
+                                Commitments.cancel(ctx, C2Rules.KIND_SCREEN_ALLOW, rule.name)
+                            }
+                            version++
+                        },
+                        role = Role.Switch,
+                    )
+                    .heightIn(min = 64.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconBadge(
+                    if (open) Icons.Rounded.VerifiedUser else Icons.Rounded.Block,
+                    if (open) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(rule.label, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when {
+                            p != null -> "Açılacak · ${pendingStatus(ctx, p)}"
+                            open -> "Açık"
+                            else -> "Kapalı: ekran örtülür, Sohbet'e dönülür"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = open, onCheckedChange = null)
+            }
+        }
+        RowDivider()
+        Text(
+            if (rules.verified) "Tanınmayan ekranlar kapalı (C2 güncellenip ekranlar değişirse kilit açılmaz)."
+            else "Sohbet, hikâye, başka profil ve etiket ekranlarının imzaları henüz kaydedilmedi. Bu ekranlar " +
+                "şimdilik açık ve olay günlüğüne yazılıyor. Ayarlar → Tanılama → C2 ekran kaydedici ile kaydedip " +
+                "paylaş; kurallar eklenince tanınmayan ekranlar kapanacak.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp),
+        )
     }
 }

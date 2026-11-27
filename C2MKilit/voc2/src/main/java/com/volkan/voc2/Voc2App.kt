@@ -19,5 +19,6 @@ class Voc2App : Application() {
             )
         )
         Commitments.register(C2Targets.KIND_TARGETS_SET) { ctx, arg -> C2Targets.setTargets(ctx, arg) }
+        Commitments.register(C2Rules.KIND_SCREEN_ALLOW) { ctx, arg -> C2Rules.allow(ctx, arg) }
     }
 }

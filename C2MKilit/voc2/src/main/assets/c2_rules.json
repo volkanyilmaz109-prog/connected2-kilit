@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "_not": "Ekran imzaları. İlk tutan kural geçerli. verified=false iken tanınmayan ekranlar açık kalır ve olay günlüğüne C2_SCREEN olarak yazılır; C2 ekran kaydedicisinin dökümleriyle sohbet, hikâye, profil ve etiket ekranlarının imzaları eklenince verified=true yapılır (tanınmayan ekran kapanır).",
+  "verified": false,
+  "unknown": "block",
+  "screens": [
+    { "name": "shuffle_metin", "label": "Shuffle (arama)", "allow": false, "hidden": true,
+      "match": { "textsAll": ["Shuffle", "Filtrele"] } },
+    { "name": "kesfet", "label": "Keşfet", "allow": false, "match": { "selectedTab": 0 } },
+    { "name": "sohbet", "label": "Sohbet listesi", "allow": true, "match": { "selectedTab": 1 } },
+    { "name": "shuffle", "label": "Shuffle", "allow": false, "match": { "selectedTab": 2 } },
+    { "name": "promote", "label": "Promote", "allow": false, "match": { "selectedTab": 3 } },
+    { "name": "profil", "label": "Kendi profilim ve ayarlar", "allow": true, "match": { "selectedTab": 4 } }
+  ]
+}

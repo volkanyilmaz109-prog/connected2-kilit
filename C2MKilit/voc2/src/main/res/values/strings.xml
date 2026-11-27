@@ -5,5 +5,9 @@
     <!-- service_description içinden benzersiz bir parça: erişilebilirlik ayar sayfasını tanımak için -->
     <!-- :core GuardEngine okur (kütüphanedeki varsayılanı ezer); lint bunu görmüyor -->
     <string name="guard_marker" tools:ignore="UnusedResources">Keşfet ve Shuffle sekmelerinin</string>
-    <string name="tab_block_description">Kilitli sekme</string>
+    <!-- İzinli olmayan C2 ekranını kaplayan örtü -->
+    <string name="cover_title">Bu ekran kapalı</string>
+    <string name="cover_back">Sohbet\'e dön</string>
+    <string name="cover_tab">Kapalı sekme</string>
+    <string name="cover_unknown">Tanınmayan ekran</string>
 </resources>

@@ -62,4 +62,6 @@ android {
 dependencies {
     implementation project(':core')
     testImplementation 'junit:junit:4.13.2'
+    // Kural dosyasını (assets/c2_rules.json) birim testinde ayrıştırmak için; Android'de org.json zaten var
+    testImplementation 'org.json:json:20240303'
 }

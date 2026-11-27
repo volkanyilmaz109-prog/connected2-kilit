@@ -6,9 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,7 +17,13 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.view.ContextThemeWrapper;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.ImageView;
 import android.widget.Toast;
 
@@ -40,57 +44,38 @@ import java.util.Set;
 /**
  * VOC2'nin erişilebilirlik servisi. İki işi var:
  *
- * 1. connected2.me ekrandayken (bölünmüş ekran dahil) alt menüdeki Keşfet (1.) ve Shuffle (3.)
- *    sekmelerinin üstüne dokunmayı yutan bir katman koyar; uygulama bu sekmelerden birinde
- *    açılırsa Sohbet sekmesine geçirir.
+ * 1. connected2.me ekrandayken o anki ekranı izinli ekran kurallarına (C2Rules,
+ *    assets/c2_rules.json) göre sınıflar. İzinli olmayan ekran görünür olduğu sürece C2
+ *    penceresinin tamamı opak bir örtüyle kaplanır ve Sohbet sekmesine dönülür. Kapalı bir
+ *    sekmeye dokunulduğu an örtü önleyici olarak açılır (içerik bir kare bile görünmesin).
+ *    Örtü konum kovalamaz: klavye ya da gezinme çubuğuyla titremez (Faz 4).
  * 2. Sıkı mod açıkken VOC2'nin uygulama bilgisi / erişilebilirlik sayfası veya kaldırma ekranı
  *    açılırsa ana ekrana döndürür (GuardEngine, :core).
  *
- * Site engeli ayrı uygulamada: VOCD. Bu sınıf VOCD 5.0-faz0'daki BlockerService'in C2 kısmıdır;
- * sekmeleri kovalayan katman tasarımı Faz 4'te izinli ekran modeliyle değişecek.
+ * Site engeli ayrı uygulamada: VOCD.
  */
 public class C2LockService extends AccessibilityService {
 
     // Alt menü sırası: 0 = Keşfet, 1 = Sohbet, 2 = Shuffle, 3 = Promote, 4 = Profil
     private static final int TAB_COUNT = 5;
-    private static final int[] BLOCKED_TABS = {0, 2};
     private static final int SAFE_TAB = 1;
-
-    /** Yeni konum bu süre boyunca aynı okunursa katman oraya taşınır. */
-    private static final long MOVE_SETTLE_MS = 60;
-    /** Sekmeler bu süre boyunca hiç okunamazsa katman kaldırılır. */
-    private static final long HIDE_SETTLE_MS = 300;
-    private static final long PLACEMENT_CHECK_MS = 250;
-    private static final long SETTLE_BEFORE_CHECK_MS = 200;
+    /** Önleyici örtü en az bu kadar açık kalır: sekme değişmeden yapılan tarama onu kaldırmasın. */
+    private static final long PREEMPT_HOLD_MS = 600;
+    private static final long HEARTBEAT_MS = 500;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     /** Sıkı mod koruması (ortak, :core). */
     private GuardEngine guard;
-    private final View[] overlays = new View[BLOCKED_TABS.length];
-    private final Rect[] overlayRects = new Rect[BLOCKED_TABS.length];
-    private final boolean[] overlayVisible = new boolean[BLOCKED_TABS.length];
 
-    // Katman penceresinin sistem tarafından kaydırılmasına karşı düzeltme (checkPlacement).
-    private final int[] offX = new int[BLOCKED_TABS.length];
-    private final int[] offY = new int[BLOCKED_TABS.length];
-    private final long[] placedAt = new long[BLOCKED_TABS.length];
-    private final boolean[] driftSeen = new boolean[BLOCKED_TABS.length];
-    private final int[] driftDx = new int[BLOCKED_TABS.length];
-    private final int[] driftDy = new int[BLOCKED_TABS.length];
-    private final boolean[] fixApplied = new boolean[BLOCKED_TABS.length];
-    private final boolean[] fixBlocked = new boolean[BLOCKED_TABS.length];
-    private boolean placementCheckPending;
+    /** Kapalı sekmeler (kurallardan ve kullanıcının değişikliklerinden). */
+    private int[] blockedTabs = {0, 2, 3};
 
     private boolean targetInFront;
     private boolean refreshPending;
-    private Rect[] shownRects;
-    private Rect[] pendingRects;
-    private boolean hasPending;
-    private long pendingSince;
-    private long lastRedirectAt;
     /** Bekleyen yenilemenin çalışacağı an; daha erken isteyen olay onu öne çekebilir. */
     private long refreshDueAt;
+    private long lastRedirectAt;
     /** Pencere kimliği → paket. İlgisiz uygulamaların ağacı her yenilemede istenmesin. */
     private final Map<Integer, String> windowPkg = new HashMap<>();
     /** Son okunan alt menü: sekme dilimleri (soldan sağa) ve güvenli sekme. Hızlı yönlendirme için. */
@@ -103,6 +88,15 @@ public class C2LockService extends AccessibilityService {
     /** Şu an öndeki uygulama (pencere değişim olaylarından); yalnızca günlük için. */
     private String foregroundPkg;
 
+    /** C2 penceresini kaplayan örtü (bir kez eklenir, sonra gösterilir / gizlenir). */
+    private View cover;
+    private TextView coverLabel;
+    private boolean coverShown;
+    private long preemptedAt = Long.MIN_VALUE / 2;
+    private Rect lastTargetWin;
+    private List<AccessibilityNodeInfo> lastTabs;
+    private String lastDecisionKey;
+
     // ---- tanılama (olay günlüğü, C2 ekran kaydedici)
     /** C2'nin son TYPE_WINDOW_STATE_CHANGED sınıf adı (etkinlik / iletişim kutusu). */
     private String lastC2Class;
@@ -111,7 +105,6 @@ public class C2LockService extends AccessibilityService {
     private List<AccessibilityNodeInfo> lastTargetRoots = Collections.emptyList();
     private final List<AccessibilityWindowInfo> lastTargetInfos = new ArrayList<>();
     private long lastSlowLogAt;
-    private long lastCoverLogAt;
     private long lastAutoDumpAt;
     /** Kaydedicinin "Kaydet / Bitti" düğmesi; servisle yaşar, servis kapanınca kaldırılır. */
     private View recorderButton;
@@ -133,12 +126,11 @@ public class C2LockService extends AccessibilityService {
         refreshPending = false;
         refresh();
     };
-    private final Runnable placementCheck = this::checkPlacement;
     private final Runnable heartbeat = new Runnable() {
         @Override
         public void run() {
             refresh();
-            if (targetInFront) handler.postDelayed(this, 250);
+            if (targetInFront) handler.postDelayed(this, HEARTBEAT_MS);
         }
     };
 
@@ -150,8 +142,8 @@ public class C2LockService extends AccessibilityService {
         guard.attach(wm);
         // Yeni sürüm açıldıysa güncelleme için bekletilen kurulum aracı kuralı biter.
         GuardEngine.endInstallerPause();
-        // Güncelleme kurulduysa servis yeniden bağlanır: kurulum için açılan serbest süreyi kapat.
         Vault.endUpdateGraceIfAny(this);
+        attachCover();
         scheduleRefresh(0);
     }
 
@@ -176,17 +168,28 @@ public class C2LockService extends AccessibilityService {
         long delay;
         String p = pkg != null ? pkg.toString() : null;
         if (p != null && isTarget(this, p)) {
-            delay = 16;
-        } else if (targetInFront) {
-            delay = 16; // C2 öndeyken klavye / gezinme çubuğu olayları da katmanın yerini etkiler
+            // Ekran değişimi hemen; diğer içerik olayları (kaydırma, yazma) en sık 100 ms'de bir.
+            delay = stateChange ? 16 : Math.max(16, lastRefreshAt + 100 - SystemClock.uptimeMillis());
         } else if (stateChange) {
-            delay = 60; // uygulama değişti: C2'den çıkıldıysa katmanlar çabuk kalksın
+            delay = 60; // uygulama değişti: C2'den çıkıldıysa örtü çabuk kalksın
         } else {
             // İlgisiz bir uygulamanın içerik olayı (video arayüzü, animasyon): boşa pil harcamasın.
             return;
         }
         requestRefresh(delay);
     }
+
+
+    private void shutdown() {
+        targetInFront = false;
+        refreshPending = false;
+        handler.removeCallbacksAndMessages(null);
+        if (guard != null) guard.detach();
+        removeCover();
+        hideRecorderButton();
+    }
+
+    // ---------------------------------------------------------------- ana döngü
 
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
@@ -227,20 +230,6 @@ public class C2LockService extends AccessibilityService {
         super.onDestroy();
     }
 
-    private void shutdown() {
-        targetInFront = false;
-        refreshPending = false;
-        placementCheckPending = false;
-        handler.removeCallbacksAndMessages(null);
-        if (guard != null) guard.detach();
-        removeOverlays();
-        hideRecorderButton();
-        shownRects = null;
-        hasPending = false;
-    }
-
-    // ---------------------------------------------------------------- ana döngü
-
     private void refresh() {
         long startedAt = SystemClock.uptimeMillis();
         lastRefreshAt = startedAt;
@@ -273,7 +262,6 @@ public class C2LockService extends AccessibilityService {
 
     private void refreshInner() {
         Rect ime = null;
-        int navBarTop = Integer.MAX_VALUE;
         // Hedef uygulamanın tüm pencereleri: arama önerileri gibi açılır pencereler ana pencerenin
         // önüne geçebiliyor, alt menü ise ana pencerede kalıyor. Hepsine bakmak gerekiyor.
         List<AccessibilityNodeInfo> targetRoots = new ArrayList<>();
@@ -299,14 +287,7 @@ public class C2LockService extends AccessibilityService {
                 }
                 continue;
             }
-            if (type != AccessibilityWindowInfo.TYPE_APPLICATION && type != AccessibilityWindowInfo.TYPE_SYSTEM) {
-                continue;
-            }
-            if (type == AccessibilityWindowInfo.TYPE_SYSTEM) {
-                Rect r = new Rect();
-                wi.getBoundsInScreen(r);
-                if (looksLikeNavigationBar(r)) navBarTop = Math.min(navBarTop, r.top);
-            }
+            if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
             String knownPkg = windowPkg.get(wi.getId());
             if (knownPkg != null && !isTarget(this, knownPkg)) continue;
             AccessibilityNodeInfo root = wi.getRoot();
@@ -316,22 +297,18 @@ public class C2LockService extends AccessibilityService {
                 if (windowPkg.size() > 64) windowPkg.clear();
                 windowPkg.put(wi.getId(), pkg.toString());
             }
-            if (type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                if (isTarget(this, pkg)) {
-                    Rect r = new Rect();
-                    wi.getBoundsInScreen(r);
-                    targetRoots.add(root);
-                    targetWins.add(r);
-                    targetInfos.add(wi);
-                }
+            if (isTarget(this, pkg)) {
+                Rect r = new Rect();
+                wi.getBoundsInScreen(r);
+                targetRoots.add(root);
+                targetWins.add(r);
+                targetInfos.add(wi);
             }
         }
-
         if (windows.isEmpty()) {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return; // geçiş anı; mevcut durumu koru, heartbeat tekrar dener
-            CharSequence pkg = root.getPackageName();
-            if (isTarget(this, pkg)) {
+            if (isTarget(this, root.getPackageName())) {
                 Rect r = new Rect();
                 root.getBoundsInScreen(r);
                 targetRoots.add(root);
@@ -339,7 +316,6 @@ public class C2LockService extends AccessibilityService {
                 targetInfos.add(null);
             }
         }
-
 
         lastTargetRoots = targetRoots;
         lastTargetInfos.clear();
@@ -360,206 +336,337 @@ public class C2LockService extends AccessibilityService {
         if (!targetInFront) {
             targetInFront = true;
             handler.removeCallbacks(heartbeat);
-            handler.postDelayed(heartbeat, 250);
+            handler.postDelayed(heartbeat, HEARTBEAT_MS);
         }
 
-        List<AccessibilityNodeInfo> tabs = null;
+        // Ana pencere (en büyük) örtünün yeri; alt menü hangi penceredeyse sekmeler oradan.
         Rect targetWin = targetWins.get(0);
+        for (Rect r : targetWins) {
+            if ((long) r.width() * r.height() > (long) targetWin.width() * targetWin.height()) targetWin = r;
+        }
+        List<AccessibilityNodeInfo> tabs = null;
         for (int i = 0; i < targetRoots.size() && tabs == null; i++) {
             tabs = findBottomTabs(targetRoots.get(i), targetWins.get(i), ime);
-            if (tabs != null) targetWin = targetWins.get(i);
         }
         if (tabs != null) rememberTabs(tabs, targetWin);
+        lastTargetWin = targetWin;
+        lastTabs = tabs;
 
-        // Katmanlar bu çizginin altına inmez: altında klavye ya da sistemin geri/ana ekran tuşları var.
-        int floor = Math.min(targetWin.bottom, navBarTop);
-        if (ime != null && ime.top > targetWin.top && ime.top < floor
-                && ime.left < targetWin.right && ime.right > targetWin.left) {
-            floor = ime.top;
-        }
+        C2Rules.RuleSet rules = C2Rules.INSTANCE.load(this);
+        java.util.Set<String> allowed = C2Rules.INSTANCE.userAllowed(this);
+        java.util.Set<String> blocked = C2Rules.INSTANCE.userBlocked(this);
+        updateBlockedTabs(rules, allowed, blocked);
+        C2Rules.Decision d = C2Rules.INSTANCE.decide(rules, new NodeProbe(targetRoots, tabs), allowed, blocked);
+        logDecision(d);
 
-        boolean detectionWorks = Prefs.of(this).getBoolean(C2Targets.KEY_TABS_DETECTED, false);
-        Rect[] candidate = null;
-        if (tabs != null) {
-            if (!detectionWorks) Prefs.of(this).edit().putBoolean(C2Targets.KEY_TABS_DETECTED, true).apply();
-            detectionWorks = true;
-            candidate = coverRects(tabs, targetWin, floor);
-        } else if (!detectionWorks && ime == null) {
-            // Sekmeler ağaçtan hiç okunamıyorsa ekran geometrisine göre tahmin et.
-            // Klavye açıkken yapma, yoksa klavye tuşlarını kapatırız.
-            candidate = new Rect[BLOCKED_TABS.length];
-            for (int i = 0; i < BLOCKED_TABS.length; i++) candidate[i] = fallbackTabRect(targetWin, floor, BLOCKED_TABS[i]);
-        }
-        applyStable(candidate);
-        redirectIfOnBlockedTab(targetRoots, tabs, targetWin, floor, ime != null, detectionWorks);
-        if (!placementCheckPending) {
-            placementCheckPending = true;
-            handler.postDelayed(placementCheck, PLACEMENT_CHECK_MS);
+        if (!d.getAllow()) {
+            C2Rules.Rule rule = d.getRule();
+            showCover(targetWin, rule != null ? rule.getLabel() : getString(R.string.cover_unknown));
+            redirect(rule, tabs, why(d));
+        } else if (SystemClock.uptimeMillis() - preemptedAt > PREEMPT_HOLD_MS) {
+            hideCover();
         }
     }
 
-    /** C2'nin pencere değişimi: sınıf adını sakla ve günlüğe yaz (ayar paketlerini GuardEngine yazar). */
-    private void noteWindowClass(String pkg, CharSequence cls) {
-        if (!isTarget(this, pkg)) return;
-        lastC2Class = cls != null ? cls.toString() : "";
-        EventLog.INSTANCE.window(this, pkg, cls);
+    private static String why(C2Rules.Decision d) {
+        return d.getReason();
     }
 
-    /**
-     * "Son görülen uygulamalar" listesi (hedef eklemek için). Ana ekran, klavye, ayarlar,
-     * kurulum aracı ve sistem arayüzü kaydedilmez: C2'den VOC2'ye dönerken son görülen ana ekran
-     * olur, hedefe eklenirse kilit ana ekranın alt satırını kaplayabilirdi.
-     */
-    private void rememberPackage(String pkg) {
-        if (pkg.equals(lastPkgSeen)) return; // yalnızca değişince
-        lastPkgSeen = pkg;
-        if (!C2Targets.isCandidate(pkg, getPackageName(), defaultImePackage())) return;
-        C2Targets.remember(this, pkg);
+    private void updateBlockedTabs(C2Rules.RuleSet rules, java.util.Set<String> allowed, java.util.Set<String> blocked) {
+        java.util.Set<Integer> set = rules.blockedTabs(allowed, blocked);
+        int[] out = new int[set.size()];
+        int i = 0;
+        for (Integer t : set) out[i++] = t;
+        blockedTabs = out;
     }
 
-    /** Varsayılan klavyenin paketi; 5 sn önbellek. */
-    private String defaultImePackage() {
-        long now = SystemClock.uptimeMillis();
-        if (now - cachedImeAt > 5000) {
-            cachedImeAt = now;
-            try {
-                cachedIme = android.provider.Settings.Secure.getString(getContentResolver(),
-                        android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
-            } catch (RuntimeException e) {
-                cachedIme = null;
+    /** Karar değişince günlüğe yaz: tanınmayan ekranlar kural dosyasını büyütmek için gerekli. */
+    private void logDecision(C2Rules.Decision d) {
+        String key = (d.getRule() != null ? d.getRule().getName() : "?") + (d.getAllow() ? "+" : "-");
+        if (key.equals(lastDecisionKey)) return;
+        lastDecisionKey = key;
+        EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, d.getReason(), null,
+                d.getAllow() ? "açık" : "örtü");
+    }
+
+    /** Ekran soruları: hedefli sorgular, yenileme başına önbellekli. */
+    private final class NodeProbe implements C2Rules.Probe {
+        private final List<AccessibilityNodeInfo> roots;
+        private final List<AccessibilityNodeInfo> tabs;
+        private final Map<String, Boolean> ids = new HashMap<>();
+        private final Map<String, Boolean> texts = new HashMap<>();
+        private Integer selected;
+        private boolean selectedRead;
+
+        NodeProbe(List<AccessibilityNodeInfo> roots, List<AccessibilityNodeInfo> tabs) {
+            this.roots = roots;
+            this.tabs = tabs;
+        }
+
+        @Override
+        public Integer selectedTab() {
+            if (!selectedRead) {
+                selectedRead = true;
+                if (tabs != null) {
+                    for (int i = 0; i < TAB_COUNT && selected == null; i++) {
+                        if (hasSelected(tabs.get(i), 3)) selected = i;
+                    }
+                }
             }
+            return selected;
         }
-        String ime = cachedIme;
-        if (ime == null) return null;
-        int slash = ime.indexOf('/');
-        return slash > 0 ? ime.substring(0, slash) : ime;
-    }
 
-    // ---------------------------------------------------------------- C2 katmanı
+        @Override
+        public boolean hasId(String id) {
+            Boolean v = ids.get(id);
+            if (v != null) return v;
+            boolean found = false;
+            for (AccessibilityNodeInfo r : roots) {
+                CharSequence pkg = r.getPackageName();
+                List<AccessibilityNodeInfo> n = r.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id);
+                if (n != null) {
+                    for (AccessibilityNodeInfo x : n) {
+                        if (x.isVisibleToUser()) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) break;
+            }
+            ids.put(id, found);
+            return found;
+        }
+
+        @Override
+        public boolean hasText(String text) {
+            Boolean v = texts.get(text);
+            if (v != null) return v;
+            boolean found = false;
+            for (AccessibilityNodeInfo r : roots) {
+                if (C2LockService.hasText(r, text)) {
+                    found = true;
+                    break;
+                }
+            }
+            texts.put(text, found);
+            return found;
+        }
+
+        @Override
+        public String activityClass() {
+            return lastC2Class;
+        }
+    }
 
     private void leaveTarget() {
         if (targetInFront) hideRecorderButton();
-
         targetInFront = false;
         lastSlots = null;
         lastSafeNode = null;
         lastSafeRect = null;
+        lastTabs = null;
+        lastDecisionKey = null;
         handler.removeCallbacks(heartbeat);
-        handler.removeCallbacks(placementCheck);
-        placementCheckPending = false;
-        hideOverlays();
-        shownRects = null;
-        hasPending = false;
+        hideCover();
     }
 
-    /**
-     * Geri tuşu, klavye, gezinme çubuğu ya da ekran animasyonları sırasında sekmelerin konumu
-     * bir an için farklı okunabiliyor, ağaç yarım güncellendiğinde hiç okunamayabiliyor.
-     * - Hiçbir katman yokken sekmeler bulununca beklemeden kapatılır.
-     * - Taşıma, yeni konum MOVE_SETTLE_MS boyunca değişmeden okununca yapılır; o sırada eski
-     *   yerinde kalır, araya boş an girmez.
-     * - Sekmeler kaybolunca katman hemen kalkmaz, HIDE_SETTLE_MS boyunca hiç görünmezlerse kalkar;
-     *   anlık okuma boşlukları yanıp sönmeye ve dokunulabilir aralığa yol açmasın.
-     */
-    private void applyStable(Rect[] candidate) {
-        if (allNull(candidate)) candidate = null;
+    // ---------------------------------------------------------------- yönlendirme
+
+    /** Kapalı ekrandan çık: sekmeyse Sohbet sekmesine tıkla, değilse geri. */
+    private void redirect(C2Rules.Rule rule, List<AccessibilityNodeInfo> tabs, String why) {
         long now = SystemClock.uptimeMillis();
-        if (similar(candidate, shownRects)) {
-            hasPending = false;
-            return;
+        if (now - lastRedirectAt < 1200) return;
+        lastRedirectAt = now;
+        if (C2Recorder.INSTANCE.getArmed() && now - lastAutoDumpAt > 5000) {
+            // Kapalı ekran: yönlendirmeden hemen önceki ağacı kaydet (kural dosyası için).
+            lastAutoDumpAt = now;
+            recordC2("otomatik: yönlendirme öncesi (" + why + ")");
         }
-        if (allNull(shownRects) && candidate != null) {
-            logCover("katman açıldı", candidate);
-            show(candidate);
-            hasPending = false;
-            scheduleRefresh(MOVE_SETTLE_MS); // ilk konum animasyon ortasında okunmuş olabilir; doğrula
-            return;
-        }
-        if (candidate != null) {
-            Rect[] bridge = bridge(shownRects, candidate);
-            if (bridge == null) {
-                // Büyük sıçrama (klavye açıldı, menü yukarı çıktı): eski yerde beklemek sekmeyi
-                // açıkta bırakır. Hemen taşı, sonraki okumalar konumu düzeltir.
-                logCover("sıçrama", candidate);
-                show(candidate);
-                hasPending = false;
-                scheduleRefresh(MOVE_SETTLE_MS);
-                return;
-            }
-            // Küçük kayma: oturana kadar eski ve yeni yerin birleşimini kapla; aradaki geçişte
-            // dokunulabilir boşluk kalmasın. shownRects değişmez, oturunca tam yere geçilir.
-            placeOverlays(bridge);
-        }
-        if (!hasPending || !similar(candidate, pendingRects)) {
-            pendingRects = candidate;
-            pendingSince = now;
-            hasPending = true;
-        }
-        long wait = (candidate == null ? HIDE_SETTLE_MS : MOVE_SETTLE_MS) - (now - pendingSince);
-        if (wait <= 0) {
-            logCover(candidate == null ? "katman kalktı" : "taşındı", candidate);
-            show(candidate);
-            hasPending = false;
-            scheduleRefresh(MOVE_SETTLE_MS);
+        boolean tabRule = rule != null && (rule.getSelectedTab() != null || !rule.getTextsAll().isEmpty());
+        EventLog.INSTANCE.log(this, EventLog.REDIRECT, lastTargetRoots.isEmpty() ? null : lastTargetRoots.get(0).getPackageName(),
+                lastC2Class, why, null, tabs != null && tabRule ? "Sohbet sekmesine tıkla" : "geri");
+        if (tabs != null && tabRule) {
+            AccessibilityNodeInfo safe = tabs.get(SAFE_TAB);
+            if (!clickNodeOrAncestor(safe)) tap(bounds(safe));
         } else {
-            scheduleRefresh(wait);
+            performGlobalAction(GLOBAL_ACTION_BACK);
         }
     }
 
-    /**
-     * Eski ve yeni konumun sekme sekme birleşimi. Birleşim sekmenin iki katından uzunsa ya da
-     * yana kayıyorsa (başka içeriği kapatır) null döner; o zaman doğrudan yeni yere geçilir.
-     */
-    private Rect[] bridge(Rect[] from, Rect[] to) {
-        if (from == null || to == null || from.length != to.length) return null;
-        Rect[] out = new Rect[to.length];
-        for (int i = 0; i < to.length; i++) {
-            Rect a = from[i];
-            Rect b = to[i];
-            if (a == null || b == null) {
-                out[i] = b != null ? new Rect(b) : (a != null ? new Rect(a) : null);
-                continue;
+    /** Kapalı sekmeye dokunulduğu anda: örtüyü önleyici olarak aç, taramayı beklemeden Sohbet'e geç. */
+    private void fastRedirect() {
+        long now = SystemClock.uptimeMillis();
+        if (lastTargetWin != null) {
+            preemptedAt = now;
+            showCover(lastTargetWin, getString(R.string.cover_tab));
+        }
+        if (now - lastFastRedirectAt < 300) return;
+        lastFastRedirectAt = now;
+        EventLog.INSTANCE.log(this, EventLog.REDIRECT, null, lastC2Class, "kapalı sekmeye dokunuş",
+                null, "önleyici örtü + hızlı yönlendirme");
+        AccessibilityNodeInfo safe = lastSafeNode;
+        boolean done = false;
+        if (safe != null && safe.refresh()) done = clickNodeOrAncestor(safe);
+        if (!done && lastSafeRect != null) tap(lastSafeRect);
+        scheduleRefresh(0);
+    }
+
+    // ---------------------------------------------------------------- örtü
+
+    /** Örtü penceresi C2 öne gelmeden bir kez eklenip gizli tutulur: gerektiğinde bir karede açılır. */
+    private void attachCover() {
+        if (wm == null || cover != null) return;
+        try {
+            View v = createCover();
+            v.setVisibility(View.GONE);
+            wm.addView(v, coverParams(null, false));
+            cover = v;
+        } catch (RuntimeException e) {
+            cover = null;
+        }
+    }
+
+    private void showCover(Rect win, String label) {
+        if (cover == null) attachCover();
+        if (cover == null) return;
+        coverLabel.setText(label);
+        try {
+            cover.setVisibility(View.VISIBLE);
+            wm.updateViewLayout(cover, coverParams(win, true));
+            if (!coverShown) {
+                EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, "örtü açıldı", label, "");
             }
-            Rect u = new Rect(a);
-            u.union(b);
-            int h = Math.max(a.height(), b.height());
-            if (u.height() > h * 2 || u.width() > Math.max(a.width(), b.width()) + dp(16)) return null;
-            out[i] = u;
+            coverShown = true;
+        } catch (RuntimeException e) {
+            cover = null;
+            coverShown = false;
         }
-        return out;
     }
 
-    private static boolean allNull(Rect[] rects) {
-        if (rects == null) return true;
-        for (Rect r : rects) if (r != null) return false;
-        return true;
-    }
-
-    private void show(Rect[] rects) {
-        if (rects == null) {
-            hideOverlays();
-        } else {
-            placeOverlays(rects);
+    private void hideCover() {
+        if (cover == null || !coverShown) return;
+        coverShown = false;
+        try {
+            cover.setVisibility(View.GONE);
+            wm.updateViewLayout(cover, coverParams(null, false));
+        } catch (RuntimeException e) {
+            cover = null;
         }
-        shownRects = rects;
     }
 
-    private boolean similar(Rect[] a, Rect[] b) {
-        if (a == null || b == null) return a == b;
-        if (a.length != b.length) return false;
-        int tol = dp(4);
-        for (int i = 0; i < a.length; i++) {
-            if (a[i] == null || b[i] == null) {
-                if (a[i] != b[i]) return false;
-                continue;
-            }
-            if (Math.abs(a[i].left - b[i].left) > tol || Math.abs(a[i].top - b[i].top) > tol
-                    || Math.abs(a[i].right - b[i].right) > tol || Math.abs(a[i].bottom - b[i].bottom) > tol) {
-                return false;
+    private void removeCover() {
+        if (cover != null && wm != null) {
+            try {
+                wm.removeView(cover);
+            } catch (RuntimeException ignored) {
             }
         }
-        return true;
+        cover = null;
+        coverShown = false;
     }
+
+    private View createCover() {
+        Context ui = new ContextThemeWrapper(this, com.volkan.core.R.style.Theme_C2MKilit_Overlay);
+        FrameLayout root = new FrameLayout(ui);
+        root.setBackgroundColor(0xFF0B1020); // opak: alttaki içerik hiç görünmesin
+        // Tıklanabilir kök dokunuşu kendisi tüketir: alttaki ekrana geçmez.
+        root.setClickable(true);
+
+        LinearLayout col = new LinearLayout(ui);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = dp(28);
+        col.setPadding(pad, pad, pad, pad);
+
+        ImageView icon = new ImageView(ui);
+        icon.setImageResource(com.volkan.core.R.drawable.ic_block);
+        icon.setColorFilter(ui.getColor(com.volkan.core.R.color.overlay_error));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        col.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(64)));
+
+        TextView title = new TextView(ui);
+        title.setText(R.string.cover_title);
+        title.setTextColor(ui.getColor(com.volkan.core.R.color.overlay_on_bg));
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tl.topMargin = dp(16);
+        col.addView(title, tl);
+
+        coverLabel = new TextView(ui);
+        coverLabel.setTextColor(ui.getColor(com.volkan.core.R.color.overlay_muted));
+        coverLabel.setTextSize(16);
+        coverLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ll.topMargin = dp(8);
+        col.addView(coverLabel, ll);
+
+        TextView back = new TextView(ui);
+        back.setText(R.string.cover_back);
+        back.setTextSize(16);
+        back.setTypeface(Typeface.DEFAULT_BOLD);
+        back.setGravity(Gravity.CENTER);
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setTextColor(ui.getColor(com.volkan.core.R.color.overlay_on_primary));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(28));
+        bg.setColor(ui.getColor(com.volkan.core.R.color.overlay_primary));
+        back.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), bg, null));
+        back.setOnClickListener(v -> {
+            EventLog.INSTANCE.log(this, EventLog.REDIRECT, null, lastC2Class, "Sohbet'e dön düğmesi", null, "");
+            List<AccessibilityNodeInfo> t = lastTabs;
+            if (t != null && t.get(SAFE_TAB).refresh()) {
+                AccessibilityNodeInfo safe = t.get(SAFE_TAB);
+                if (!clickNodeOrAncestor(safe)) tap(bounds(safe));
+            } else {
+                performGlobalAction(GLOBAL_ACTION_BACK);
+            }
+            scheduleRefresh(0);
+        });
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+        bl.topMargin = dp(32);
+        col.addView(back, bl);
+
+        root.addView(col, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        return root;
+    }
+
+    /** C2 penceresinin sınırları (ekran koordinatı); konum kovalanmaz, pencere boyutu sabittir. */
+    private WindowManager.LayoutParams coverParams(Rect win, boolean touchable) {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!touchable) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        boolean full = win == null || win.isEmpty();
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                full ? WindowManager.LayoutParams.MATCH_PARENT : win.width(),
+                full ? WindowManager.LayoutParams.MATCH_PARENT : win.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, PixelFormat.OPAQUE);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = full ? 0 : win.left;
+        lp.y = full ? 0 : win.top;
+        lp.windowAnimations = 0;
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        if (Build.VERSION.SDK_INT >= 30) {
+            // x / y doğrudan ekran koordinatı: sistem çubukları ve klavye örtüyü itmesin.
+            lp.setFitInsetsTypes(0);
+            lp.setFitInsetsSides(0);
+            lp.setFitInsetsIgnoringVisibility(true);
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return lp;
+    }
+
+    // ---------------------------------------------------------------- sekmeler ve yardımcılar
 
     /**
      * Alt menüdeki 5 sekmeyi soldan sağa döndürür. Klavye açıkken menü klavyenin üstüne
@@ -642,105 +749,6 @@ public class C2LockService extends AccessibilityService {
         return cols;
     }
 
-    /**
-     * Engelli sekmelerin kaplanacağı alanlar: sekmenin tüm dilimi (komşu sekmeyle arasındaki
-     * boşluğun ortasına kadar) ve menü çubuğunun tüm yüksekliği. Yalnızca sekme düğümünü
-     * kaplamak kenarlarda dokunulabilir şeritler bırakıyordu. floor'un altına inilmez;
-     * tamamen altında kalan sekmenin (ör. klavyenin arkasında) katmanı null olur.
-     */
-    private Rect[] coverRects(List<AccessibilityNodeInfo> tabs, Rect win, int floor) {
-        Rect[] cols = new Rect[TAB_COUNT];
-        int top = Integer.MAX_VALUE;
-        int bottom = Integer.MIN_VALUE;
-        for (int i = 0; i < TAB_COUNT; i++) {
-            cols[i] = bounds(tabs.get(i));
-            top = Math.min(top, cols[i].top);
-            bottom = Math.max(bottom, cols[i].bottom);
-        }
-        Rect bar = barBounds(tabs.get(0), cols, top, bottom);
-        if (bar != null) {
-            top = Math.max(Math.min(top, bar.top), top - dp(24));
-            bottom = Math.min(Math.max(bottom, bar.bottom), bottom + dp(12));
-        }
-        top -= dp(2);
-        bottom = Math.min(bottom + dp(2), floor);
-
-        Rect[] out = new Rect[BLOCKED_TABS.length];
-        for (int k = 0; k < BLOCKED_TABS.length; k++) {
-            int i = BLOCKED_TABS[k];
-            int left = i == 0 ? Math.min(win.left, cols[0].left) : (cols[i - 1].right + cols[i].left) / 2;
-            int right = i == TAB_COUNT - 1 ? Math.max(win.right, cols[i].right) : (cols[i].right + cols[i + 1].left) / 2;
-            if (bottom - top >= dp(16) && right > left) out[k] = new Rect(left, top, right, bottom);
-        }
-        return out;
-    }
-
-    /** Sekmeleri içeren menü çubuğu (ortak üst düğüm); sekmelerden çok daha yüksekse yok sayılır. */
-    private Rect barBounds(AccessibilityNodeInfo first, Rect[] cols, int top, int bottom) {
-        AccessibilityNodeInfo n = first.getParent();
-        for (int depth = 0; depth < 4 && n != null; depth++, n = n.getParent()) {
-            Rect r = bounds(n);
-            if (r.left <= cols[0].left && r.right >= cols[TAB_COUNT - 1].right) {
-                return r.height() <= (bottom - top) + dp(48) ? r : null;
-            }
-        }
-        return null;
-    }
-
-    /** Sistemin alttaki gezinme çubuğu: geri / ana ekran tuşları ya da hareket çizgisi. */
-    private boolean looksLikeNavigationBar(Rect r) {
-        if (wm == null || r.isEmpty()) return false;
-        Point size = new Point();
-        wm.getDefaultDisplay().getRealSize(size);
-        return r.height() <= dp(96) && r.bottom >= size.y - dp(2) && r.top > size.y / 2
-                && r.width() >= size.x / 2;
-    }
-
-    private Rect fallbackTabRect(Rect win, int floor, int index) {
-        int tabWidth = win.width() / TAB_COUNT;
-        int left = win.left + index * tabWidth;
-        return new Rect(left, floor - dp(64), left + tabWidth, floor);
-    }
-
-    private void redirectIfOnBlockedTab(List<AccessibilityNodeInfo> roots, List<AccessibilityNodeInfo> tabs,
-                                        Rect win, int floor, boolean imeVisible, boolean detectionWorks) {
-        boolean onBlocked = false;
-        String why = null;
-        if (tabs != null) {
-            for (int idx : BLOCKED_TABS) {
-                if (hasSelected(tabs.get(idx), 3)) {
-                    onBlocked = true;
-                    why = "seçili sekme " + idx;
-                }
-            }
-        }
-        for (int i = 0; i < roots.size() && !onBlocked; i++) {
-            if (looksLikeShuffle(roots.get(i))) {
-                onBlocked = true;
-                why = "Shuffle metni";
-            }
-        }
-        if (!onBlocked) return;
-
-        long now = SystemClock.uptimeMillis();
-        if (now - lastRedirectAt < 1200) return;
-        lastRedirectAt = now;
-        if (C2Recorder.INSTANCE.getArmed() && now - lastAutoDumpAt > 5000) {
-            // Engelli sekme: kilit açılmadan, yönlendirmeden hemen önceki ağacı kaydet.
-            lastAutoDumpAt = now;
-            recordC2("otomatik: yönlendirme öncesi (" + why + ")");
-        }
-        EventLog.INSTANCE.log(this, EventLog.REDIRECT, roots.isEmpty() ? null : roots.get(0).getPackageName(),
-                lastC2Class, why, null, tabs != null ? "Sohbet sekmesine tıkla" : "tahmini konuma dokun");
-
-        if (tabs != null) {
-            AccessibilityNodeInfo safe = tabs.get(SAFE_TAB);
-            if (!clickNodeOrAncestor(safe)) tap(bounds(safe));
-        } else if (!detectionWorks && !imeVisible) {
-            tap(fallbackTabRect(win, floor, SAFE_TAB));
-        }
-    }
-
     /** Alt menünün son konumunu sakla: tıklama olayı geldiğinde ağacı yeniden taramadan karar verilir. */
     private void rememberTabs(List<AccessibilityNodeInfo> tabs, Rect win) {
         Rect[] cols = new Rect[TAB_COUNT];
@@ -762,44 +770,6 @@ public class C2LockService extends AccessibilityService {
         lastBarBottom = bottom + dp(12);
         lastSafeNode = tabs.get(SAFE_TAB);
         lastSafeRect = cols[SAFE_TAB];
-    }
-
-    /**
-     * Tıklanan / seçilen görünüm engelli bir sekmenin diliminde mi? Katmanın arasından bir dokunuş
-     * sızarsa (katman yer değiştirirken) olay sekme açılmadan önce gelir.
-     */
-    private boolean isBlockedTabEvent(AccessibilityEvent event) {
-        Rect[] slots = lastSlots;
-        if (slots == null) return false;
-        AccessibilityNodeInfo src = event.getSource();
-        if (src == null) return false;
-        Rect b = bounds(src);
-        if (b.isEmpty() || b.height() > dp(140)) return false;
-        int cx = b.centerX();
-        int cy = b.centerY();
-        if (cy < lastBarTop || cy > lastBarBottom) return false;
-        for (int idx : BLOCKED_TABS) {
-            if (cx >= slots[idx].left && cx < slots[idx].right) return true;
-        }
-        return false;
-    }
-
-    /** Engelli sekmeye dokunulduğu anda, ekran taraması beklenmeden 2. sekmeye geç. */
-    private void fastRedirect() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastFastRedirectAt < 300) return;
-        lastFastRedirectAt = now;
-        EventLog.INSTANCE.log(this, EventLog.REDIRECT, null, lastC2Class, "engelli sekmeye dokunuş",
-                null, "hızlı yönlendirme");
-        AccessibilityNodeInfo safe = lastSafeNode;
-        boolean done = false;
-        if (safe != null && safe.refresh()) done = clickNodeOrAncestor(safe);
-        if (!done && lastSafeRect != null) tap(lastSafeRect);
-        scheduleRefresh(0);
-    }
-
-    private boolean looksLikeShuffle(AccessibilityNodeInfo root) {
-        return hasText(root, "Shuffle") && hasText(root, "Filtrele");
     }
 
     private boolean hasSelected(AccessibilityNodeInfo n, int depth) {
@@ -828,22 +798,6 @@ public class C2LockService extends AccessibilityService {
         dispatchGesture(g, null, null);
     }
 
-    /** C2 katmanının açılıp kapanması ve sıçramaları (taşımalar en sık 300 ms'de bir). */
-    private void logCover(String what, Rect[] rects) {
-        long now = SystemClock.uptimeMillis();
-        boolean edge = what.startsWith("katman");
-        if (!edge && now - lastCoverLogAt < 300) return;
-        lastCoverLogAt = now;
-        StringBuilder sb = new StringBuilder();
-        if (rects != null) {
-            for (Rect r : rects) {
-                if (sb.length() > 0) sb.append(' ');
-                sb.append(r == null ? "-" : r.toShortString());
-            }
-        }
-        EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, what, null, sb.toString());
-    }
-
     private void hideRecorderButton() {
         C2Recorder.INSTANCE.hideButton(wm, recorderButton);
         recorderButton = null;
@@ -862,193 +816,62 @@ public class C2LockService extends AccessibilityService {
         C2Recorder.INSTANCE.dump(this, pkg != null ? pkg.toString() : "?", infos, roots, label, lastC2Class);
     }
 
+    /** C2'nin pencere değişimi: sınıf adını sakla ve günlüğe yaz (ayar paketlerini GuardEngine yazar). */
+    private void noteWindowClass(String pkg, CharSequence cls) {
+        if (!isTarget(this, pkg)) return;
+        lastC2Class = cls != null ? cls.toString() : "";
+        EventLog.INSTANCE.window(this, pkg, cls);
+    }
+
     /**
-     * Katman pencereleri bir kez eklenir ve sonra yalnızca yeri değiştirilir / gizlenir.
-     * Her seferinde pencere ekleyip kaldırmak gecikmeye ve görünür kaymaya yol açıyordu.
+     * "Son görülen uygulamalar" listesi (hedef eklemek için). Ana ekran, klavye, ayarlar,
+     * kurulum aracı ve sistem arayüzü kaydedilmez: C2'den VOC2'ye dönerken son görülen ana ekran
+     * olur, hedefe eklenirse kilit ana ekranın alt satırını kaplayabilirdi.
      */
-    private void placeOverlays(Rect[] rects) {
-        if (wm == null) return;
+    private void rememberPackage(String pkg) {
+        if (pkg.equals(lastPkgSeen)) return; // yalnızca değişince
+        lastPkgSeen = pkg;
+        if (!C2Targets.isCandidate(pkg, getPackageName(), defaultImePackage())) return;
+        C2Targets.remember(this, pkg);
+    }
+
+    /** Varsayılan klavyenin paketi; 5 sn önbellek. */
+    private String defaultImePackage() {
         long now = SystemClock.uptimeMillis();
-        for (int i = 0; i < rects.length; i++) {
-            Rect r = rects[i];
-            if (r == null || r.isEmpty()) {
-                hideOverlay(i);
-                continue;
-            }
+        if (now - cachedImeAt > 5000) {
+            cachedImeAt = now;
             try {
-                if (overlays[i] == null) {
-                    View v = createBlockView();
-                    wm.addView(v, layoutParams(i, r, true));
-                    overlays[i] = v;
-                    resetDrift(i, now);
-                } else if (!overlayVisible[i] || !r.equals(overlayRects[i])) {
-                    overlays[i].setVisibility(View.VISIBLE);
-                    wm.updateViewLayout(overlays[i], layoutParams(i, r, true));
-                    resetDrift(i, now);
-                }
-                overlayRects[i] = new Rect(r);
-                overlayVisible[i] = true;
+                cachedIme = android.provider.Settings.Secure.getString(getContentResolver(),
+                        android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
             } catch (RuntimeException e) {
-                overlays[i] = null;
-                overlayRects[i] = null;
-                overlayVisible[i] = false;
+                cachedIme = null;
             }
         }
-    }
-
-    private void hideOverlays() {
-        for (int i = 0; i < overlays.length; i++) hideOverlay(i);
-    }
-
-    private void hideOverlay(int i) {
-        if (overlays[i] == null || !overlayVisible[i]) return;
-        overlayVisible[i] = false;
-        try {
-            overlays[i].setVisibility(View.GONE);
-            wm.updateViewLayout(overlays[i], layoutParams(i, overlayRects[i], false));
-        } catch (RuntimeException e) {
-            overlays[i] = null;
-            overlayRects[i] = null;
-        }
-    }
-
-    private void resetDrift(int i, long now) {
-        placedAt[i] = now;
-        driftSeen[i] = false;
-        fixApplied[i] = false;
-        fixBlocked[i] = false;
+        String ime = cachedIme;
+        if (ime == null) return null;
+        int slash = ime.indexOf('/');
+        return slash > 0 ? ime.substring(0, slash) : ime;
     }
 
     /**
-     * Bazı Android sürümleri / ROM'lar katman penceresini istenen yerden kaydırıyor (sistem
-     * çubukları, klavye). Pencerenin ekrandaki gerçek yerini okuyup farkı telafi ederiz.
-     * Aynı fark iki ardışık kontrolde görülmeden düzeltmeyiz; düzeltme pencereyi hiç
-     * oynatmadıysa (sistem sınırlıyorsa) geri alır, o konum için bir daha denemeyiz.
+     * Tıklanan / seçilen görünüm kapalı bir sekmenin diliminde mi? Olay sekme içeriği çizilmeden
+     * önce gelir: örtü önleyici olarak hemen açılır.
      */
-    private void checkPlacement() {
-        placementCheckPending = false;
-        if (wm == null) return;
-        long now = SystemClock.uptimeMillis();
-        int[] loc = new int[2];
-        for (int i = 0; i < overlays.length; i++) {
-            View v = overlays[i];
-            Rect want = overlayRects[i];
-            if (v == null || want == null || !overlayVisible[i] || !v.isAttachedToWindow()) continue;
-            if (now - placedAt[i] < SETTLE_BEFORE_CHECK_MS) continue; // yeni konumuna henüz geçmemiş olabilir
-            v.getLocationOnScreen(loc);
-            int dx = want.left - loc[0];
-            int dy = want.top - loc[1];
-            boolean off = Math.abs(dx) > 1 || Math.abs(dy) > 1;
-            if (fixApplied[i]) {
-                fixApplied[i] = false;
-                if (off && dx == driftDx[i] && dy == driftDy[i]) {
-                    offX[i] -= dx;
-                    offY[i] -= dy;
-                    fixBlocked[i] = true;
-                    EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, "düzeltme geri alındı " + i,
-                            null, "off=" + offX[i] + "," + offY[i]);
-                    relayout(i, now);
-                    continue;
-                }
-            }
-            if (!off || fixBlocked[i]) {
-                driftSeen[i] = false;
-                continue;
-            }
-            if (!driftSeen[i] || dx != driftDx[i] || dy != driftDy[i]) {
-                driftSeen[i] = true;
-                driftDx[i] = dx;
-                driftDy[i] = dy;
-                continue;
-            }
-            driftSeen[i] = false;
-            int nx = offX[i] + dx;
-            int ny = offY[i] + dy;
-            if (Math.abs(nx) > dp(64) || Math.abs(ny) > dp(64)) continue;
-            offX[i] = nx;
-            offY[i] = ny;
-            fixApplied[i] = true;
-            EventLog.INSTANCE.log(this, EventLog.C2_COVER, null, lastC2Class, "kayma düzeltmesi " + i,
-                    null, "dx=" + dx + " dy=" + dy + " → off=" + nx + "," + ny);
-            relayout(i, now);
+    private boolean isBlockedTabEvent(AccessibilityEvent event) {
+        Rect[] slots = lastSlots;
+        if (slots == null) return false;
+        AccessibilityNodeInfo src = event.getSource();
+        if (src == null) return false;
+        Rect b = bounds(src);
+        if (b.isEmpty() || b.height() > dp(140)) return false;
+        int cx = b.centerX();
+        int cy = b.centerY();
+        if (cy < lastBarTop || cy > lastBarBottom) return false;
+        for (int idx : blockedTabs) {
+            if (cx >= slots[idx].left && cx < slots[idx].right) return true;
         }
+        return false;
     }
-
-    private void relayout(int i, long now) {
-        try {
-            wm.updateViewLayout(overlays[i], layoutParams(i, overlayRects[i], true));
-            placedAt[i] = now;
-        } catch (RuntimeException e) {
-            overlays[i] = null;
-            overlayRects[i] = null;
-            overlayVisible[i] = false;
-        }
-    }
-
-    private void removeOverlays() {
-        for (int i = 0; i < overlays.length; i++) {
-            if (overlays[i] != null && wm != null) {
-                try {
-                    wm.removeView(overlays[i]);
-                } catch (RuntimeException ignored) {
-                }
-            }
-            overlays[i] = null;
-            overlayRects[i] = null;
-            overlayVisible[i] = false;
-        }
-    }
-
-    private View createBlockView() {
-        FrameLayout box = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF20B1020);
-        bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), 0x40FFFFFF);
-        box.setBackground(bg);
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(com.volkan.core.R.drawable.ic_block);
-        int size = dp(24);
-        box.addView(icon, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        // Tıklanabilir görünüm dokunuşu kendisi tüketir: alttaki sekmeye geçmez. Dokunma
-        // dinleyicisine gerek yok (lint: ClickableViewAccessibility).
-        box.setClickable(true);
-        box.setContentDescription(getString(R.string.tab_block_description));
-        return box;
-    }
-
-    private WindowManager.LayoutParams layoutParams(int i, Rect r, boolean touchable) {
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        if (!touchable) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                r.width(), r.height(),
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                flags,
-                PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = r.left + offX[i];
-        lp.y = r.top + offY[i];
-        lp.windowAnimations = 0;
-        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
-        if (Build.VERSION.SDK_INT >= 30) {
-            // Android 11+ pencereyi varsayılan olarak durum / gezinme çubuğu ve klavyeye göre
-            // yerleştiriyor; çubuk ya da klavye açılıp kapandıkça katman kayıyordu.
-            // x / y'yi doğrudan ekran koordinatı olarak kullan.
-            lp.setFitInsetsTypes(0);
-            lp.setFitInsetsSides(0);
-            lp.setFitInsetsIgnoringVisibility(true);
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        return lp;
-    }
-
-    // ---------------------------------------------------------------- yardımcılar
 
     /** Ayrıştırılmış hedef listesi; tercih metni değişmedikçe yeniden bölünmez. */
     private static final class Targets {
